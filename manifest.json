@@ -1,0 +1,23 @@
+{
+  "manifest_version": 3,
+  "name": "B站跳广告",
+  "version": "6.0.0",
+  "description": "通过字幕/弹幕+LLM自动检测并跳过B站商单广告，完全本地运行，无需后端",
+  "permissions": ["activeTab", "scripting", "storage"],
+  "host_permissions": [
+    "https://*.bilibili.com/*",
+    "https://comment.bilibili.com/*",
+    "https://aisubtitle.hdslb.com/*",
+    "https://*.hdslb.com/*",
+    "https://api.deepseek.com/*",
+    "https://dashscope.aliyuncs.com/*"
+  ],
+  "content_scripts": [{
+    "matches": ["https://www.bilibili.com/video/*"],
+    "js": ["content.js"],
+    "run_at": "document_idle"
+  }],
+  "action": { "default_popup": "popup.html", "default_title": "B站跳广告" },
+  "options_page": "options.html",
+  "icons": { "16":"icons/icon16.png", "48":"icons/icon48.png", "128":"icons/icon128.png" }
+}

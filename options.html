@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+  <meta charset="UTF-8">
+  <title>B站跳广告 · 设置</title>
+  <style>
+    *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+    :root{
+      --bg:#0d1117;--sur:#161b22;--bdr:#30363d;--hl:#00a1d6;
+      --tx:#e6edf3;--mu:#8b949e;--ac:#00a1d6;--ac2:#0066cc;
+      --red:#f85149;--grn:#3fb950;
+    }
+    body{font-family:'PingFang SC','Microsoft YaHei',sans-serif;background:var(--bg);color:var(--tx);min-height:100vh;padding:36px 20px}
+    .page{max-width:700px;margin:0 auto}
+    .hd{display:flex;align-items:center;gap:14px;margin-bottom:32px}
+    .logo{width:48px;height:48px;background:linear-gradient(135deg,var(--ac),var(--ac2));border-radius:14px;display:flex;align-items:center;justify-content:center;font-size:24px;box-shadow:0 4px 16px rgba(0,161,214,.35)}
+    .hd h1{font-size:20px;font-weight:600}
+    .hd p{font-size:13px;color:var(--mu);margin-top:3px}
+    .card{background:var(--sur);border:1px solid var(--bdr);border-radius:12px;padding:24px;margin-bottom:18px}
+    .ctitle{font-size:12px;font-weight:600;color:var(--mu);text-transform:uppercase;letter-spacing:.08em;margin-bottom:16px;display:flex;align-items:center;gap:7px}
+    .trow{display:flex;align-items:center;justify-content:space-between;margin-bottom:18px;padding-bottom:18px;border-bottom:1px solid var(--bdr)}
+    .trow:last-child{margin-bottom:0;padding-bottom:0;border-bottom:none}
+    .trow .lbl{font-size:14px;font-weight:500}
+    .trow .sub{font-size:12px;color:var(--mu);margin-top:3px}
+    .sw{position:relative;width:44px;height:24px;flex-shrink:0}
+    .sw input{opacity:0;width:0;height:0}
+    .sl{position:absolute;inset:0;background:var(--bdr);border-radius:24px;cursor:pointer;transition:background .2s}
+    .sl::before{content:'';position:absolute;width:18px;height:18px;left:3px;top:3px;background:#fff;border-radius:50%;transition:transform .2s}
+    .sw input:checked+.sl{background:var(--ac)}
+    .sw input:checked+.sl::before{transform:translateX(20px)}
+    .ptabs{display:flex;gap:8px;margin-bottom:20px}
+    .ptab{padding:8px 20px;border-radius:8px;border:1px solid var(--bdr);font-size:13px;font-weight:500;cursor:pointer;background:transparent;color:var(--mu);transition:all .15s}
+    .ptab:hover{border-color:var(--ac);color:var(--ac)}
+    .ptab.active{background:rgba(0,161,214,.15);border-color:var(--ac);color:var(--ac)}
+    .field{margin-bottom:18px}
+    .field:last-child{margin-bottom:0}
+    .field label{display:block;font-size:13px;font-weight:500;color:var(--mu);margin-bottom:7px}
+    .req{color:var(--red);margin-left:3px}
+    input[type=text],textarea{width:100%;background:var(--bg);border:1px solid var(--bdr);border-radius:8px;color:var(--tx);font-family:inherit;font-size:13px;padding:10px 12px;outline:none;transition:border-color .15s;resize:vertical}
+    input[type=text]:focus,textarea:focus{border-color:var(--hl);box-shadow:0 0 0 3px rgba(0,161,214,.12)}
+    textarea{min-height:90px;line-height:1.6}
+    .hint{font-size:11px;color:var(--mu);margin-top:6px;line-height:1.6}
+    .hint a{color:var(--ac);text-decoration:none}
+    .hint a:hover{text-decoration:underline}
+    .chips{display:flex;gap:8px;flex-wrap:wrap}
+    .chip{padding:5px 13px;border-radius:20px;border:1px solid var(--bdr);font-size:12px;font-weight:500;cursor:pointer;color:var(--mu);background:transparent;transition:all .15s}
+    .chip:hover{border-color:var(--ac);color:var(--ac)}
+    .chip.active{background:rgba(0,161,214,.15);border-color:var(--ac);color:var(--ac)}
+    .sdiv{font-size:11px;color:var(--mu);font-weight:600;text-transform:uppercase;letter-spacing:.06em;margin:16px 0 12px;padding-bottom:6px;border-bottom:1px solid var(--bdr)}
+    .range-row{display:flex;align-items:center;gap:12px}
+    .range-row input[type=range]{flex:1;accent-color:var(--ac);cursor:pointer}
+    .range-val{min-width:32px;text-align:center;font-size:14px;font-weight:700;color:var(--ac);background:rgba(0,161,214,.1);border-radius:6px;padding:2px 6px}
+    .acts{display:flex;gap:12px;margin-top:4px}
+    .btn{padding:10px 22px;border-radius:8px;font-size:13px;font-weight:600;border:none;cursor:pointer;transition:opacity .15s,transform .1s}
+    .btn:active{transform:scale(.97)}
+    .btn-p{background:linear-gradient(135deg,var(--ac),var(--ac2));color:#fff}
+    .btn-p:hover{opacity:.88}
+    .btn-s{background:var(--sur);border:1px solid var(--bdr);color:var(--tx)}
+    .btn-s:hover{border-color:var(--ac);color:var(--ac)}
+    #toast{position:fixed;bottom:24px;right:24px;padding:11px 18px;border-radius:10px;font-size:13px;font-weight:500;pointer-events:none;opacity:0;transform:translateY(8px);transition:opacity .25s,transform .25s;z-index:999}
+    #toast.show{opacity:1;transform:translateY(0)}
+    #toast.success{background:#1a3a24;border:1px solid var(--grn);color:var(--grn)}
+    #toast.error{background:#3a1a1a;border:1px solid var(--red);color:var(--red)}
+    #toast.info{background:#1a2a3a;border:1px solid var(--ac);color:var(--ac)}
+    #testResult{margin-top:12px;padding:12px;border-radius:8px;font-size:12px;line-height:1.7;display:none;white-space:pre-wrap;word-break:break-word}
+    #testResult.ok{background:#0d2011;border:1px solid var(--grn);color:#8dce9a}
+    #testResult.err{background:#200d0d;border:1px solid var(--red);color:#e88}
+    .info-note{background:rgba(0,161,214,.07);border:1px solid rgba(0,161,214,.25);border-radius:8px;padding:10px 14px;font-size:12px;color:#7ecfe8;line-height:1.7;margin-bottom:16px}
+  </style>
+</head>
+<body>
+<div class="page">
+
+  <div class="hd">
+    <div class="logo">⏭</div>
+    <div>
+      <h1>B站跳广告 · 设置</h1>
+      <p>配置 LLM 工作流，自动检测并跳过视频广告</p>
+    </div>
+  </div>
+
+  <!-- 工作流控制 -->
+  <div class="card">
+    <div class="ctitle"><span>⚡</span> 工作流控制</div>
+
+    <div class="trow">
+      <div>
+        <div class="lbl">启用工作流</div>
+        <div class="sub">进入B站视频后自动用 LLM 分析是否含广告</div>
+      </div>
+      <label class="sw"><input type="checkbox" id="workflowEnabled"><span class="sl"></span></label>
+    </div>
+
+    <div class="trow">
+      <div>
+        <div class="lbl">自动跳过广告</div>
+        <div class="sub">检测到广告后自动跳过；关闭则在视频右下角弹出询问</div>
+      </div>
+      <label class="sw"><input type="checkbox" id="autoSkip"><span class="sl"></span></label>
+    </div>
+
+    <div class="field" style="margin-top:18px">
+      <label>分析指令（System Prompt）</label>
+      <textarea id="llmPrompt"></textarea>
+      <p class="hint">必须要求返回 JSON 格式含 has_ad / start_time / end_time</p>
+    </div>
+
+    <div class="field">
+      <label>弹幕取样密度
+        <span style="font-weight:400">（仅无字幕时的弹幕兜底模式生效）</span>
+      </label>
+      <div class="range-row">
+        <input type="range" id="danmakuSampleSize" min="3" max="15" step="1" value="3">
+        <span class="range-val" id="sampleVal">3</span>
+      </div>
+      <p class="hint">
+        每个5秒时间段内最多取样的弹幕条数（3~15）。
+        <strong>值小</strong>省token但上下文少；<strong>值大</strong>分析更准确但消耗更多token。
+        "空降X:XX"和"谢谢xxx"等特征弹幕不受此限制，始终优先保留。
+      </p>
+    </div>
+  </div>
+
+  <!-- LLM 配置 -->
+  <div class="card">
+    <div class="ctitle"><span>🤖</span> LLM 配置</div>
+    <div class="info-note">
+      📌 <strong>有字幕</strong>：直接分析字幕文本，准确高效<br>
+      📌 <strong>无字幕</strong>：分析弹幕时间轴，作为兜底方案
+    </div>
+    <div class="ptabs">
+      <button class="ptab active" data-p="deepseek">DeepSeek</button>
+      <button class="ptab" data-p="qwen">通义千问</button>
+    </div>
+    <input type="hidden" id="llmProvider" value="deepseek">
+
+    <div id="sec-deepseek">
+      <div class="field">
+        <label>API Key <span class="req">*</span></label>
+        <input type="text" id="llmApiKey" placeholder="sk-xxxxxxxxxxxxxxxxxxxxxxxx">
+        <p class="hint">前往 <a href="https://platform.deepseek.com/api_keys" target="_blank">DeepSeek 控制台</a> 获取</p>
+      </div>
+      <div class="field">
+        <label>模型</label>
+        <div class="chips" id="chips_llm_model">
+          <button class="chip" data-val="deepseek-chat">deepseek-chat</button>
+          <button class="chip" data-val="deepseek-reasoner">deepseek-reasoner</button>
+        </div>
+        <input type="hidden" id="chips_llm_model_val" value="deepseek-chat">
+      </div>
+    </div>
+
+    <div id="sec-qwen" style="display:none">
+      <div class="field">
+        <label>API Key <span class="req">*</span></label>
+        <input type="text" id="qwenApiKey" placeholder="sk-xxxxxxxxxxxxxxxxxxxxxxxx">
+        <p class="hint">前往 <a href="https://dashscope.console.aliyun.com/apiKey" target="_blank">阿里云百炼控制台</a> 获取</p>
+      </div>
+      <div class="sdiv">文字模型</div>
+      <div class="field">
+        <div class="chips" id="chips_qwen_text">
+          <button class="chip" data-val="qwen-turbo">qwen-turbo</button>
+          <button class="chip" data-val="qwen-plus">qwen-plus</button>
+          <button class="chip" data-val="qwen-max">qwen-max</button>
+        </div>
+        <input type="hidden" id="chips_qwen_text_val" value="qwen-turbo">
+      </div>
+    </div>
+  </div>
+
+  <!-- 连通性测试 -->
+  <div class="card">
+    <div class="ctitle"><span>🔌</span> 连通性测试</div>
+    <p style="font-size:13px;color:var(--mu);margin-bottom:14px">用当前 Key 发一条测试消息，验证配置是否正确</p>
+    <button class="btn btn-s" id="testBtn">发送测试请求</button>
+    <pre id="testResult"></pre>
+  </div>
+
+  <div class="acts">
+    <button class="btn btn-p" id="saveBtn">💾 保存设置</button>
+    <button class="btn btn-s" id="resetBtn">↺ 恢复默认</button>
+  </div>
+</div>
+<div id="toast"></div>
+<script src="options.js"></script>
+</body>
+</html>
