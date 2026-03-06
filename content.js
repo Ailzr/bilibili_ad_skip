@@ -72,22 +72,32 @@
       || document.querySelector('video');
   }
 
-  // 确保 anchor 挂在播放器上且样式正确
   function ensureAnchor() {
     injectCSS();
+  
     var existing = document.getElementById('_bsk_anchor');
     if (existing) return existing;
-
-    var player = getPlayerEl();
-    if (!player) return null;
-
-    // 播放器容器需要 position:relative 才能让我们绝对定位
-    var cs = window.getComputedStyle(player);
-    if (cs.position === 'static') player.style.position = 'relative';
-
+  
+    // 🔥 优先挂在 fullscreen 容器
+    var container = document.fullscreenElement;
+  
+    if (!container) {
+      container = getPlayerEl();
+    }
+  
+    if (!container) {
+      return null;
+    }
+  
+    var cs = window.getComputedStyle(container);
+    if (cs.position === 'static') {
+      container.style.position = 'relative';
+    }
+  
     var anchor = document.createElement('div');
     anchor.id = '_bsk_anchor';
-    player.appendChild(anchor);
+    container.appendChild(anchor);
+  
     return anchor;
   }
 
@@ -197,27 +207,54 @@
     tryAttach(14);
   }
 
-  function tryAttach(n) {
+  var attachedVideo = null;
+
+  function tryAttach(retry) {
+    if (!mon) return;  // 🔥 防止已被 stopMonitor 清空
+  
     var v = document.querySelector('video');
     if (!v) {
-      if (n > 0) setTimeout(function () { tryAttach(n - 1); }, 600);
+      if (retry > 0) setTimeout(function () { tryAttach(retry - 1); }, 600);
       else warn('找不到 video 元素');
       return;
     }
-    function tick() {
-      if (!mon || mon.notified) return;
-      var ct = v.currentTime;
-      if (ct >= mon.start && ct < mon.end) {
-        mon.notified = true;
-        if (mon.autoSkip) {
-          doSkip(v, mon.start, mon.end);
-        } else {
-          doAsk(v, mon.start, mon.end);
+  
+    // 如果 video 换了
+    if (attachedVideo !== v) {
+  
+      if (attachedVideo && mon && mon.off) {
+        mon.off();
+      }
+  
+      attachedVideo = v;
+  
+      var localMon = mon;  // 🔥 捕获当前监控对象
+  
+      function tick() {
+        if (!localMon || localMon.notified) return;
+  
+        var ct = v.currentTime;
+  
+        if (ct >= localMon.start && ct < localMon.end) {
+          localMon.notified = true;
+  
+          if (localMon.autoSkip) {
+            doSkip(v, localMon.start, localMon.end);
+          } else {
+            doAsk(v, localMon.start, localMon.end);
+          }
         }
       }
+  
+      v.addEventListener('timeupdate', tick);
+  
+      // 🔥 再次确认 mon 还存在
+      if (mon === localMon) {
+        mon.off = function () {
+          v.removeEventListener('timeupdate', tick);
+        };
+      }
     }
-    v.addEventListener('timeupdate', tick);
-    mon.off = function () { v.removeEventListener('timeupdate', tick); };
   }
 
   function doSkip(v, s, e) {
@@ -238,7 +275,6 @@
 
   function doAsk(v, s, e) {
     log('❓ 检测到广告段，弹出询问 ' + fmtT(s) + ' → ' + fmtT(e));
-    v.pause();
     showCard({
       title: '📢 检测到疑似广告',
       body:  '广告片段：' + fmtT(s) + ' ~ ' + fmtT(e) + '<br>是否跳过？',
@@ -532,6 +568,19 @@
     log('《' + info.title + '》 时长 ' + fmtT(info.duration || 0));
     await run(vid, info.aid, info.pages[0].cid, info.duration, info.title);
   }
+
+  document.addEventListener('fullscreenchange', function () {
+    log('🔄 fullscreenchange，重建弹窗容器');
+  
+    // 删除旧 anchor（防止挂在 body）
+    var old = document.getElementById('_bsk_anchor');
+    if (old) old.remove();
+  
+    setTimeout(function () {
+      ensureAnchor();
+      tryAttach(5);
+    }, 400);
+  });
 
   // ── SPA 路由 ──────────────────────────────────────────
   var lastUrl = location.href, rtimer = null;
