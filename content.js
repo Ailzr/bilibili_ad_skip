@@ -533,7 +533,7 @@
     }
 
     // Step 2: 弹幕
-    warn('无字幕，使用弹幕 sampleSize=' + sampleSize);
+    log('无字幕，使用弹幕 sampleSize=' + sampleSize);
     showStatus('📥 获取弹幕...');
     try {
       var items = await getDanmaku(cid);
