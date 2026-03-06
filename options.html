@@ -36,8 +36,8 @@
     .field:last-child{margin-bottom:0}
     .field label{display:block;font-size:13px;font-weight:500;color:var(--mu);margin-bottom:7px}
     .req{color:var(--red);margin-left:3px}
-    input[type=text],textarea{width:100%;background:var(--bg);border:1px solid var(--bdr);border-radius:8px;color:var(--tx);font-family:inherit;font-size:13px;padding:10px 12px;outline:none;transition:border-color .15s;resize:vertical}
-    input[type=text]:focus,textarea:focus{border-color:var(--hl);box-shadow:0 0 0 3px rgba(0,161,214,.12)}
+    input[type=password],textarea{width:100%;background:var(--bg);border:1px solid var(--bdr);border-radius:8px;color:var(--tx);font-family:inherit;font-size:13px;padding:10px 12px;outline:none;transition:border-color .15s;resize:vertical}
+    input[type=password]:focus,textarea:focus{border-color:var(--hl);box-shadow:0 0 0 3px rgba(0,161,214,.12)}
     textarea{min-height:90px;line-height:1.6}
     .hint{font-size:11px;color:var(--mu);margin-top:6px;line-height:1.6}
     .hint a{color:var(--ac);text-decoration:none}
@@ -137,7 +137,7 @@
     <div id="sec-deepseek">
       <div class="field">
         <label>API Key <span class="req">*</span></label>
-        <input type="text" id="llmApiKey" placeholder="sk-xxxxxxxxxxxxxxxxxxxxxxxx">
+        <input type="password" id="llmApiKey" placeholder="sk-xxxxxxxxxxxxxxxxxxxxxxxx">
         <p class="hint">前往 <a href="https://platform.deepseek.com/api_keys" target="_blank">DeepSeek 控制台</a> 获取</p>
       </div>
       <div class="field">
@@ -153,7 +153,7 @@
     <div id="sec-qwen" style="display:none">
       <div class="field">
         <label>API Key <span class="req">*</span></label>
-        <input type="text" id="qwenApiKey" placeholder="sk-xxxxxxxxxxxxxxxxxxxxxxxx">
+        <input type="password" id="qwenApiKey" placeholder="sk-xxxxxxxxxxxxxxxxxxxxxxxx">
         <p class="hint">前往 <a href="https://dashscope.console.aliyun.com/apiKey" target="_blank">阿里云百炼控制台</a> 获取</p>
       </div>
       <div class="sdiv">文字模型</div>
