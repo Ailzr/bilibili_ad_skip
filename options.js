@@ -8,7 +8,7 @@ var DEFAULTS = {
   autoSkip:          true,
   llmProvider:       'deepseek',
   llmApiKey:         '',
-  llmModel:          'deepseek-chat',
+  llmModel:          'deepseek-v4-flash',
   qwenApiKey:        '',
   qwenTextModel:     'qwen-turbo',
   llmPrompt:         DEFAULT_PROMPT,
@@ -89,7 +89,7 @@ function saveConfig() {
     autoSkip:          document.getElementById('autoSkip').checked,
     llmProvider:       document.getElementById('llmProvider').value,
     llmApiKey:         document.getElementById('llmApiKey').value.trim(),
-    llmModel:          document.getElementById('chips_llm_model_val').value || 'deepseek-chat',
+    llmModel:          document.getElementById('chips_llm_model_val').value || 'deepseek-v4-flash',
     qwenApiKey:        document.getElementById('qwenApiKey').value.trim(),
     qwenTextModel:     document.getElementById('chips_qwen_text_val').value || 'qwen-turbo',
     llmPrompt:         document.getElementById('llmPrompt').value.trim() || DEFAULT_PROMPT,
@@ -144,7 +144,7 @@ async function runTest() {
       ? 'https://api.deepseek.com/chat/completions'
       : 'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions';
     var model = provider === 'deepseek'
-      ? (document.getElementById('chips_llm_model_val').value || 'deepseek-chat')
+      ? (document.getElementById('chips_llm_model_val').value || 'deepseek-v4-flash')
       : (document.getElementById('chips_qwen_text_val').value || 'qwen-turbo');
 
     var res = await fetch(endpoint, {

@@ -459,7 +459,7 @@
       ? 'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions'
       : 'https://api.deepseek.com/chat/completions';
     var apiKey = isQwen ? cfg.qwenApiKey : cfg.llmApiKey;
-    var model  = isQwen ? (cfg.qwenTextModel || 'qwen-turbo') : (cfg.llmModel || 'deepseek-chat');
+    var model  = isQwen ? (cfg.qwenTextModel || 'qwen-turbo') : (cfg.llmModel || 'deepseek-v4-flash');
     var name   = isQwen ? '通义千问' : 'DeepSeek';
     var autoSkip = cfg.autoSkip !== false;
 
