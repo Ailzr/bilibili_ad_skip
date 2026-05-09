@@ -419,22 +419,65 @@
   }
 
   // ── LLM 结果解析 ─────────────────────────────────────
+  function stripOuterCodeFence(s) {
+    s = String(s || '').trim();
+    var re = /^```(?:json)?\s*([\s\S]*?)```$/im;
+    var m = s.match(re);
+    return m ? m[1].trim() : s;
+  }
+
+  /** 从文本中截取第一个花括号配平的 JSON 对象（忽略字符串内的括号） */
+  function extractBalancedJsonObject(text) {
+    var i = text.indexOf('{');
+    if (i < 0) return null;
+    var depth = 0;
+    var inStr = false;
+    var esc = false;
+    for (var j = i; j < text.length; j++) {
+      var c = text[j];
+      if (esc) { esc = false; continue; }
+      if (inStr) {
+        if (c === '\\') { esc = true; continue; }
+        if (c === '"') inStr = false;
+        continue;
+      }
+      if (c === '"') { inStr = true; continue; }
+      if (c === '{') depth++;
+      else if (c === '}') {
+        depth--;
+        if (depth === 0) return text.slice(i, j + 1);
+      }
+    }
+    return null;
+  }
+
   function handleResult(raw, src, autoSkip) {
     console.group('%c[B站跳广告] 🤖 ' + src + ' 返回', LS);
     console.log('原始:', raw);
     console.groupEnd();
 
-    var p;
     var bt = String.fromCharCode(96);
-    var clean = raw.split(bt + 'json').join('').split(bt).join('').trim();
-    try {
-      p = JSON.parse(clean);
-    } catch (e1) {
-      var m = raw.match(/\{[^{}]*\}/);
-      if (m) {
-        try { p = JSON.parse(m[0]); }
-        catch (e2) { warn('JSON解析失败: ' + raw); hideStatus(); return; }
-      } else { warn('JSON解析失败: ' + raw); hideStatus(); return; }
+    var s0 = stripOuterCodeFence(raw);
+    var clean = stripOuterCodeFence(s0.split(bt + 'json').join('').split(bt).join('').trim());
+
+    var p;
+    var tryParse = function (txt) {
+      try { return JSON.parse(txt); } catch (e) { return null; }
+    };
+
+    p = tryParse(clean);
+    if (!p) {
+      var sub = extractBalancedJsonObject(clean) || extractBalancedJsonObject(String(raw || ''));
+      if (sub) p = tryParse(sub);
+    }
+    if (!p) {
+      var m = String(raw || '').match(/\{[^{}]*\}/);
+      if (m) p = tryParse(m[0]);
+    }
+    if (!p) {
+      warn('JSON解析失败: ' + String(raw || '').slice(0, 500));
+      hideStatus();
+      return;
     }
 
     log('📊 has_ad=' + p.has_ad + ' start=' + p.start_time + ' end=' + p.end_time);
@@ -472,7 +515,7 @@
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + apiKey },
       body: JSON.stringify({
-        model: model, temperature: 0.1, max_tokens: 100, stream: false,
+        model: model, temperature: 0.1, max_tokens: 256, stream: false,
         messages: [
           { role: 'system', content: cfg.llmPrompt },
           { role: 'user',   content: userMsg }
