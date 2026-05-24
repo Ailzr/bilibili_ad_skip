@@ -99,6 +99,14 @@
       <label class="sw"><input type="checkbox" id="autoSkip"><span class="sl"></span></label>
     </div>
 
+    <div class="trow">
+      <div>
+        <div class="lbl">是否开启弹幕兜底模式</div>
+        <div class="sub">开启后，如果需要检测广告，但是没有字幕，则使用弹幕作为兜底方案。默认关闭，因为弹幕分析更耗费token</div>
+      </div>
+      <label class="sw"><input type="checkbox" id="danmakuFallback"><span class="sl"></span></label>
+    </div>
+
     <div class="field" style="margin-top:18px">
       <label>分析指令（System Prompt）</label>
       <textarea id="llmPrompt"></textarea>
