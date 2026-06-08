@@ -1,4 +1,4 @@
-// 显示 DeepSeek 工作流状态
+// 显示工作流状态
 chrome.storage.sync.get(['workflowEnabled'], function(data) {
   var el = document.getElementById('workflowStatus');
   if (data.workflowEnabled) {
@@ -10,7 +10,7 @@ chrome.storage.sync.get(['workflowEnabled'], function(data) {
   }
 });
 
-// 立即重新获取
+// 立即重新分析
 document.getElementById('runBtn').addEventListener('click', function() {
   chrome.tabs.query({ active: true, currentWindow: true }, function(tabs) {
     var tab = tabs[0];
@@ -18,15 +18,9 @@ document.getElementById('runBtn').addEventListener('click', function() {
       alert('请先打开一个B站视频页面！');
       return;
     }
-    // 重置防抖标记
     chrome.scripting.executeScript({
       target: { tabId: tab.id },
-      func: function() { window.__biliSubtitleRunning = false; }
-    }).then(function() {
-      return chrome.scripting.executeScript({
-        target: { tabId: tab.id },
-        files: ['content.js']
-      });
+      files: ['content.js']
     }).then(function() {
       window.close();
     });

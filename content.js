@@ -1,4 +1,4 @@
-// B站跳广告插件 content.js v9.0
+// B站跳广告插件 content.js v10.0
 (function () {
   'use strict';
 
@@ -10,19 +10,34 @@
   function warn(m)  { console.warn(P + ' ⚠️ ' + m); }
   function error(m) { console.error(P + ' ❌ ' + m); }
 
-  // ── 跨页防抖（sessionStorage）────────────────────────
+  // ── sessionStorage 缓存（跨页防抖 + 结果复用）───────
   var CACHE_PREFIX = 'bsk_';
   var DEBOUNCE = 5 * 60 * 1000;
-  var LOCK_TTL = 2 * 60 * 1000;
-  var inflight = {};
-  var mainTimer = null;
-  var mainActive = {};
   var APPLY_DEDUP_MS = 30 * 1000;
+  var inflight = {};
 
+  function cacheStorageKey(k) { return CACHE_PREFIX + k; }
+  function getCache(k) {
+    try {
+      var raw = sessionStorage.getItem(cacheStorageKey(k));
+      return raw ? JSON.parse(raw) : null;
+    } catch (e) { return null; }
+  }
+  function setCache(k, data) {
+    try {
+      sessionStorage.setItem(cacheStorageKey(k), JSON.stringify(data));
+    } catch (e) { warn('session 缓存写入失败: ' + e.message); }
+  }
+  function clearCache(k) {
+    try { sessionStorage.removeItem(cacheStorageKey(k)); } catch (e) {} 
+  }
+
+  function isFreshCache(c) {
+    return c && c.ts && Date.now() - c.ts <= DEBOUNCE;
+  }
   function shouldSkipDuplicateCacheApply(cache) {
     return cache && cache.appliedAt && Date.now() - cache.appliedAt < APPLY_DEDUP_MS;
   }
-
   function markCacheApplied(k) {
     var c = getCache(k);
     if (!c) return;
@@ -30,60 +45,18 @@
     setCache(k, c);
   }
 
-  function scheduleMain(reason) {
-    clearTimeout(mainTimer);
-    mainTimer = setTimeout(function () { main(reason); }, 2000);
-  }
-
-  function cacheStorageKey(k) { return CACHE_PREFIX + k; }
-
-  function getCache(k) {
-    try {
-      var raw = sessionStorage.getItem(cacheStorageKey(k));
-      return raw ? JSON.parse(raw) : null;
-    } catch (e) { return null; }
-  }
-
-  function setCache(k, data) {
-    try {
-      sessionStorage.setItem(cacheStorageKey(k), JSON.stringify(data));
-    } catch (e) { warn('session 缓存写入失败: ' + e.message); }
-  }
-
-  function clearCache(k) {
-    try { sessionStorage.removeItem(cacheStorageKey(k)); } catch (e) {}
-  }
-
-  function isFreshCache(c) {
-    return c && c.ts && Date.now() - c.ts <= DEBOUNCE;
-  }
-
-  function tryAcquireLock(k) {
-    var c = getCache(k);
-    if (c && c.pending && Date.now() - c.ts < LOCK_TTL) return false;
-    setCache(k, { ts: Date.now(), pending: true });
-    return true;
-  }
-
-  function saveResultCache(k, result) {
-    setCache(k, { ts: Date.now(), result: result });
-  }
-
   function sleep(ms) {
     return new Promise(function (resolve) { setTimeout(resolve, ms); });
   }
 
   // ── 悬浮通知 UI ───────────────────────────────────────
-  // 定位到视频播放器右下角（绝对定位相对于播放器容器）
   var CSS_DONE = false;
   function injectCSS() {
     if (CSS_DONE) return;
     CSS_DONE = true;
     var s = document.createElement('style');
     s.textContent = [
-      // 挂载点：相对于播放器定位
       '#_bsk_anchor{position:absolute;bottom:52px;right:16px;z-index:9999;pointer-events:none;}',
-      // 通知卡片
       '#_bsk_card{',
       'background:rgba(10,12,20,.92);',
       'border:1px solid rgba(0,161,214,.6);',
@@ -109,7 +82,6 @@
       '#_bsk_card .bsk-btn:hover{opacity:.8;}',
       '#_bsk_card .bsk-btn-primary{background:#00a1d6;color:#fff;}',
       '#_bsk_card .bsk-btn-ghost{background:rgba(255,255,255,.08);color:#adbac7;border:1px solid rgba(255,255,255,.12);}',
-      // 状态小条
       '#_bsk_status{position:absolute;bottom:52px;right:16px;z-index:9998;',
       'background:rgba(10,12,20,.82);border:1px solid #30363d;border-radius:6px;',
       'padding:5px 10px;color:#8b949e;font-size:11px;',
@@ -119,9 +91,7 @@
     document.head.appendChild(s);
   }
 
-  // 找到视频播放器容器（B站播放器 wrapper）
   function getPlayerEl() {
-    // 尝试多个选择器，B站不同页面结构略有不同
     return document.querySelector('#bilibili-player')
       || document.querySelector('.bpx-player-container')
       || document.querySelector('.bilibili-player-video-wrap')
@@ -130,30 +100,18 @@
 
   function ensureAnchor() {
     injectCSS();
-  
     var existing = document.getElementById('_bsk_anchor');
     if (existing) return existing;
-  
-    // 🔥 优先挂在 fullscreen 容器
-    var container = document.fullscreenElement;
-  
-    if (!container) {
-      container = getPlayerEl();
-    }
-  
-    if (!container) {
-      return null;
-    }
-  
+
+    var container = document.fullscreenElement || getPlayerEl();
+    if (!container) return null;
+
     var cs = window.getComputedStyle(container);
-    if (cs.position === 'static') {
-      container.style.position = 'relative';
-    }
-  
+    if (cs.position === 'static') container.style.position = 'relative';
+
     var anchor = document.createElement('div');
     anchor.id = '_bsk_anchor';
     container.appendChild(anchor);
-  
     return anchor;
   }
 
@@ -161,10 +119,8 @@
   var cardTimer = null;
 
   function showCard(opts) {
-    // opts: { title, body, btnPrimary:{text,cb}, btnGhost:{text,cb}, duration }
     var anchor = ensureAnchor();
     if (!anchor) {
-      // 播放器找不到，fallback：body 右下角
       anchor = document.getElementById('_bsk_anchor');
       if (!anchor) {
         injectCSS();
@@ -194,13 +150,11 @@
       '<div class="bsk-body">' + opts.body + '</div>' +
       '<div class="bsk-btns">' + priBtn + ghostBtn + '</div>';
 
-    // 绑定按钮（用 onclick 避免多次 addEventListener 堆叠）
     var priEl = document.getElementById('_bsk_btn_pri');
     var ghostEl = document.getElementById('_bsk_btn_ghost');
     if (priEl && opts.btnPrimary) priEl.onclick = function () { dismissCard(); opts.btnPrimary.cb(); };
     if (ghostEl && opts.btnGhost) ghostEl.onclick = function () { dismissCard(); opts.btnGhost.cb(); };
 
-    // 下一帧触发动画
     requestAnimationFrame(function () { card.classList.add('on'); });
 
     clearTimeout(cardTimer);
@@ -219,11 +173,10 @@
   var stEl = null;
   function showStatus(msg) {
     injectCSS();
-    var anchor = ensureAnchor();
+    ensureAnchor();
     if (!stEl) {
       stEl = document.createElement('div');
       stEl.id = '_bsk_status';
-      // 状态条挂在 body（不影响播放器布局）
       document.body.appendChild(stEl);
     }
     stEl.textContent = msg;
@@ -241,88 +194,80 @@
   }
   function pad(n) { return n < 10 ? '0' + n : '' + n; }
 
-  function parseT(t) {
-    if (t == null) return null;
-    if (typeof t === 'number') return t;
-    var s = String(t).trim();
-    if (/^\d+(\.\d+)?$/.test(s)) return parseFloat(s);
-    var p = s.split(':').map(Number);
-    if (p.length === 3) return p[0] * 3600 + p[1] * 60 + p[2];
-    if (p.length === 2) return p[0] * 60 + p[1];
-    return null;
-  }
-
-  // ── 广告监控 ──────────────────────────────────────────
+  // ── 广告监控（核心修复：定时轮询 video 元素）───────────
   var mon = null;
+  var monitorTimer = null;
 
-  // autoSkip: true=到广告自动跳 false=到广告弹询问
   function startMonitor(s, e, autoSkip) {
     stopMonitor();
-    mon = { start: s, end: e, autoSkip: autoSkip, notified: false, off: null };
+    mon = { start: s, end: e, autoSkip: autoSkip, notified: false, undone: false };
     log('📡 广告监控 ' + fmtT(s) + ' → ' + fmtT(e) + ' [' + (autoSkip ? '自动' : '手动') + ']');
-    tryAttach(14);
+    pollVideo();
   }
 
-  var attachedVideo = null;
+  function pollVideo() {
+    if (!mon) return;
 
-  function tryAttach(retry) {
-    if (!mon) return;  // 🔥 防止已被 stopMonitor 清空
-  
     var v = document.querySelector('video');
-    if (!v) {
-      if (retry > 0) setTimeout(function () { tryAttach(retry - 1); }, 600);
-      else warn('找不到 video 元素');
-      return;
-    }
-  
-    // 如果 video 换了
-    if (attachedVideo !== v) {
-  
-      if (attachedVideo && mon && mon.off) {
-        mon.off();
-      }
-  
-      attachedVideo = v;
-  
-      var localMon = mon;  // 🔥 捕获当前监控对象
-  
-      function tick() {
-        if (!localMon || localMon.notified) return;
-  
-        var ct = v.currentTime;
-  
-        if (ct >= localMon.start && ct < localMon.end) {
-          localMon.notified = true;
-  
-          if (localMon.autoSkip) {
-            doSkip(v, localMon.start, localMon.end);
-          } else {
-            doAsk(v, localMon.start, localMon.end);
+    if (v) {
+      // 给当前 video 绑定一次性的 timeupdate
+      if (!v._bskBound) {
+        v._bskBound = true;
+        var localMon = mon;
+
+        function tick() {
+          if (!localMon || localMon.undone) return;
+          var ct = v.currentTime;
+
+          // 用户手动拖回到广告段之前 → 重置 notified 允许再次触发
+          if (localMon.notified && ct < localMon.start) {
+            localMon.notified = false;
+            log('🔄 检测到手动拖动，重置广告监控');
+          }
+
+          if (localMon.notified) return;
+          if (ct >= localMon.start && ct < localMon.end) {
+            localMon.notified = true;
+            if (localMon.autoSkip) {
+              doSkip(v, localMon.start, localMon.end);
+            } else {
+              doAsk(v, localMon.start, localMon.end);
+            }
           }
         }
-      }
-  
-      v.addEventListener('timeupdate', tick);
-  
-      // 🔥 再次确认 mon 还存在
-      if (mon === localMon) {
-        mon.off = function () {
+
+        v.addEventListener('timeupdate', tick);
+
+        // 当 mon 被 stopMonitor 清掉时，解绑
+        var origStop = stopMonitor;
+        var _origMon = mon;
+        var cleanup = function () {
           v.removeEventListener('timeupdate', tick);
+          if (v._bskBound) v._bskBound = false;
+        };
+        // 修补 stopMonitor 以清理监听
+        stopMonitor = function () {
+          cleanup();
+          origStop();
         };
       }
     }
+
+    // 继续轮询（直到 mon 被清掉）
+    clearTimeout(monitorTimer);
+    monitorTimer = setTimeout(pollVideo, 500);
   }
 
   function doSkip(v, s, e) {
     log('🚀 自动跳过 ' + fmtT(s) + ' → ' + fmtT(e));
     v.currentTime = e;
-    // 跳完后显示"已跳过，是否撤回"
     showCard({
       title: '⏭ 已自动跳过广告',
       body:  '广告片段：' + fmtT(s) + ' ~ ' + fmtT(e),
       btnPrimary: { text: '↩ 撤回', cb: function () {
         var vv = document.querySelector('video');
         if (vv) { vv.currentTime = s; log('撤回跳过，回到 ' + fmtT(s)); }
+        if (mon) mon.undone = true;
       }},
       btnGhost: { text: '知道了', cb: function () {} },
       duration: 8000
@@ -343,12 +288,16 @@
         if (vv) vv.play();
         log('用户选择继续观看广告');
       }},
-      duration: 0  // 手动询问不自动消失，等用户点击
+      duration: 0
     });
   }
 
   function stopMonitor() {
-    if (mon && mon.off) mon.off();
+    clearTimeout(monitorTimer);
+    if (mon) {
+      // 清理所有 video 的绑定标记（下次 poll 会重新绑定）
+      document.querySelectorAll('video').forEach(function (v) { v._bskBound = false; });
+    }
     mon = null;
     dismissCard();
   }
@@ -482,7 +431,6 @@
     return m ? m[1].trim() : s;
   }
 
-  /** 从文本中截取第一个花括号配平的 JSON 对象（忽略字符串内的括号） */
   function extractBalancedJsonObject(text) {
     var i = text.indexOf('{');
     if (i < 0) return null;
@@ -507,7 +455,6 @@
     return null;
   }
 
-  /** 截断或非严格 JSON 时，用正则提取三字段（无广告且缺 end_time 时补 0） */
   function parseLenientAdJson(text) {
     var s = String(text || '');
     var hasM = s.match(/"has_ad"\s*:\s*(true|false)/i);
@@ -525,13 +472,11 @@
 
   function applyParsedResult(p, autoSkip, quiet) {
     if (!quiet) log('📊 has_ad=' + p.has_ad + ' start=' + p.start_time + ' end=' + p.end_time);
-
     if (p.has_ad) {
-      var s = parseT(p.start_time), e = parseT(p.end_time);
-      if (s !== null && e !== null && e > s) {
-        startMonitor(s, e, autoSkip);
+      if (p.end_time > p.start_time) {
+        startMonitor(p.start_time, p.end_time, autoSkip);
       } else if (!quiet) {
-        warn('时间解析失败 start=' + p.start_time + ' end=' + p.end_time);
+        warn('时间无效 start=' + p.start_time + ' end=' + p.end_time);
       }
     } else if (!quiet) {
       log('✅ 未检测到广告');
@@ -542,9 +487,8 @@
   function parseLLMOutput(raw) {
     if (raw == null || String(raw).trim() === '') return null;
 
-    var bt = String.fromCharCode(96);
     var s0 = stripOuterCodeFence(raw);
-    var clean = stripOuterCodeFence(s0.split(bt + 'json').join('').split(bt).join('').trim());
+    var clean = stripOuterCodeFence(s0.split('`json').join('').split('`').join('').trim());
 
     var tryParse = function (txt) {
       try { return JSON.parse(txt); } catch (e) { return null; }
@@ -581,6 +525,10 @@
     return p;
   }
 
+  function saveResultCache(k, result) {
+    setCache(k, { ts: Date.now(), result: result });
+  }
+
   // ── LLM 调用 ─────────────────────────────────────────
   async function fetchLLMOnce(endpoint, apiKey, body, timeoutMs) {
     var controller = new AbortController();
@@ -613,13 +561,26 @@
   }
 
   async function callLLM(cfg, content, title, key, mode) {
-    var isQwen = cfg.llmProvider === 'qwen';
-    var endpoint = isQwen
-      ? 'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions'
-      : 'https://api.deepseek.com/chat/completions';
-    var apiKey = isQwen ? cfg.qwenApiKey : cfg.llmApiKey;
-    var model  = isQwen ? (cfg.qwenTextModel || 'qwen-turbo') : (cfg.llmModel || 'deepseek-v4-flash');
-    var name   = isQwen ? '通义千问' : 'DeepSeek';
+    var provider = cfg.llmProvider || 'deepseek';
+    var isQwen = provider === 'qwen';
+    var isDoubao = provider === 'doubao';
+    var endpoint, apiKey, model, name;
+    if (isDoubao) {
+      endpoint = cfg.doubaoEndpoint || 'https://ark.cn-beijing.volces.com/api/v3/chat/completions';
+      apiKey = cfg.doubaoApiKey;
+      model = cfg.doubaoModel || 'doubao-seed-2-0-pro-260215';
+      name = '豆包';
+    } else if (isQwen) {
+      endpoint = 'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions';
+      apiKey = cfg.qwenApiKey;
+      model = cfg.qwenTextModel || 'qwen-turbo';
+      name = '通义千问';
+    } else {
+      endpoint = 'https://api.deepseek.com/chat/completions';
+      apiKey = cfg.llmApiKey;
+      model = cfg.llmModel || 'deepseek-v4-flash';
+      name = 'DeepSeek';
+    }
     var autoSkip = cfg.autoSkip !== false;
     var isDanmaku = mode.indexOf('弹幕') >= 0;
     var timeoutMs = isDanmaku ? 120000 : 90000;
@@ -666,12 +627,12 @@
     var cfg = await new Promise(function (resolve) {
       chrome.storage.sync.get([
         'workflowEnabled', 'autoSkip', 'danmakuFallback', 'llmProvider', 'llmApiKey', 'llmModel',
-        'qwenApiKey', 'qwenTextModel', 'llmPrompt', 'danmakuSampleSize'
+        'qwenApiKey', 'qwenTextModel', 'doubaoApiKey', 'doubaoModel', 'doubaoEndpoint', 'llmPrompt', 'danmakuSampleSize'
       ], resolve);
     });
 
     if (!cfg.workflowEnabled) { log('工作流未启用'); return; }
-    var apiKey = cfg.llmProvider === 'qwen' ? cfg.qwenApiKey : cfg.llmApiKey;
+    var apiKey = cfg.llmProvider === 'qwen' ? cfg.qwenApiKey : (cfg.llmProvider === 'doubao' ? cfg.doubaoApiKey : cfg.llmApiKey);
     if (!apiKey) { warn('请在设置页填写 API Key'); return; }
 
     var sampleSize = Math.max(3, Math.min(15, parseInt(cfg.danmakuSampleSize) || 3));
@@ -733,13 +694,6 @@
     var vid = getVid();
     if (!vid) return;
 
-    if (mainActive[vid.key]) {
-      log(vid.key + ' 重复触发已忽略' + (trigger ? ' (' + trigger + ')' : ''));
-      return;
-    }
-    mainActive[vid.key] = true;
-    var acquiredLock = false;
-
     try {
       var cfg = await new Promise(function (resolve) {
         chrome.storage.sync.get(['workflowEnabled', 'autoSkip'], resolve);
@@ -765,13 +719,8 @@
         log(vid.key + ' 本页分析进行中，跳过重复请求');
         return;
       }
-      if (!tryAcquireLock(vid.key)) {
-        log(vid.key + ' 其他标签页正在分析，跳过');
-        return;
-      }
 
       inflight[vid.key] = true;
-      acquiredLock = true;
       log('开始处理 ' + vid.key);
       stopMonitor();
 
@@ -783,30 +732,26 @@
       error('视频处理失败: ' + e.message);
       hideStatus();
     } finally {
-      if (acquiredLock) {
-        delete inflight[vid.key];
-        var c = getCache(vid.key);
-        if (!c || !c.result) clearCache(vid.key);
-      }
-      delete mainActive[vid.key];
+      delete inflight[vid.key];
     }
   }
 
+  // ── 全屏变化：重建弹窗容器 ────────────────────────────
   document.addEventListener('fullscreenchange', function () {
     log('🔄 fullscreenchange，重建弹窗容器');
-  
-    // 删除旧 anchor（防止挂在 body）
     var old = document.getElementById('_bsk_anchor');
     if (old) old.remove();
-  
-    setTimeout(function () {
-      ensureAnchor();
-      tryAttach(5);
-    }, 400);
+    setTimeout(function () { ensureAnchor(); }, 400);
   });
 
   // ── SPA 路由 ──────────────────────────────────────────
   var lastUrl = location.href;
+  var mainTimer = null;
+  function scheduleMain(reason) {
+    clearTimeout(mainTimer);
+    mainTimer = setTimeout(function () { main(reason); }, 2000);
+  }
+
   new MutationObserver(function () {
     if (location.href !== lastUrl) {
       lastUrl = location.href;
@@ -815,6 +760,11 @@
       }
     }
   }).observe(document.body, { childList: true, subtree: true });
+
+  // 清理：页面离开时停止监控
+  window.addEventListener('beforeunload', function () {
+    stopMonitor();
+  });
 
   scheduleMain('页面加载');
 })();

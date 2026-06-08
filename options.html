@@ -139,6 +139,7 @@
     <div class="ptabs">
       <button class="ptab active" data-p="deepseek">DeepSeek</button>
       <button class="ptab" data-p="qwen">通义千问</button>
+      <button class="ptab" data-p="doubao">豆包</button>
     </div>
     <input type="hidden" id="llmProvider" value="deepseek">
 
@@ -173,6 +174,30 @@
           <button class="chip" data-val="qwen-max">qwen-max</button>
         </div>
         <input type="hidden" id="chips_qwen_text_val" value="qwen-turbo">
+      </div>
+    </div>
+
+    <div id="sec-doubao" style="display:none">
+      <div class="field">
+        <label>API Key <span class="req">*</span></label>
+        <input type="password" id="doubaoApiKey" placeholder="xxxxxxxxxxxxxxxxxxxxxxxx">
+        <p class="hint">前往 <a href="https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey" target="_blank">火山引擎方舟控制台</a> 获取<br>
+        ⚠️ 方舟 API Key 前面不需要加 "Bearer "，直接粘贴</p>
+      </div>
+      <div class="field">
+        <label>模型</label>
+        <div class="chips" id="chips_doubao_model">
+          <button class="chip active" data-val="doubao-seed-2-0-pro-260215">Doubao-Seed-2.0-pro</button>
+          <button class="chip" data-val="doubao-seed-2-0-lite">Doubao-Seed-2.0-lite</button>
+          <button class="chip" data-val="doubao-1-5-pro-256225">Doubao-1.5-pro</button>
+          <button class="chip" data-val="doubao-1-5-lite">Doubao-1.5-lite</button>
+        </div>
+        <input type="hidden" id="chips_doubao_model_val" value="doubao-seed-2.0-pro">
+      </div>
+      <div class="field">
+        <label>API Endpoint（可选）</label>
+        <input type="text" id="doubaoEndpoint" placeholder="https://ark.cn-beijing.volces.com/api/v3/chat/completions" style="width:100%;background:var(--bg);border:1px solid var(--bdr);border-radius:8px;color:var(--tx);font-family:inherit;font-size:13px;padding:10px 12px;outline:none">
+        <p class="hint">默认为火山引擎方舟北京节点，如有自定义接入点可修改</p>
       </div>
     </div>
   </div>

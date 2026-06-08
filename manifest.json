@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "B站跳广告",
-  "version": "1.0.0",
+  "version": "1.2.0",
   "description": "通过字幕/弹幕+LLM自动检测并跳过B站商单广告，完全本地运行，无需后端",
   "permissions": ["activeTab", "scripting", "storage"],
   "host_permissions": [
@@ -10,7 +10,8 @@
     "https://aisubtitle.hdslb.com/*",
     "https://*.hdslb.com/*",
     "https://api.deepseek.com/*",
-    "https://dashscope.aliyuncs.com/*"
+    "https://dashscope.aliyuncs.com/*",
+    "https://ark.cn-beijing.volces.com/*"
   ],
   "content_scripts": [{
     "matches": ["https://www.bilibili.com/video/*"],
