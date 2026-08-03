@@ -591,7 +591,7 @@
 
     var userMsg = '视频标题：《' + title + '》\n视频ID：' + key + '\n\n' + content;
     var body = {
-      model: model, temperature: 0.1, max_tokens: 512, stream: false,
+      model: model, temperature: 0.1, max_tokens: 1024, stream: false,
       messages: [
         { role: 'system', content: cfg.llmPrompt },
         { role: 'user',   content: userMsg }
@@ -610,6 +610,11 @@
           var parsed = handleResult(resp.content, name + '/' + mode, autoSkip, key);
           if (parsed) return;
           lastErr = new Error('返回内容无法解析为 JSON');
+        } else if (resp.finishReason === 'length') {
+          // 输出被 max_tokens 截断——重试加大上限突破截断，别用相同参数白重试
+          body.max_tokens = Math.min((body.max_tokens || 512) * 2, 8192);
+          lastErr = new Error('LLM 输出被截断（finish_reason=length），max_tokens 已提升到 ' + body.max_tokens);
+          warn(lastErr.message + (attempt < maxAttempts ? '，准备重试' : ''));
         } else {
           lastErr = new Error('LLM 返回空内容' + (resp.finishReason ? '（finish_reason=' + resp.finishReason + '）' : ''));
           warn(lastErr.message + (attempt < maxAttempts ? '，准备重试' : ''));
