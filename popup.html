@@ -2,18 +2,18 @@
 <html lang="zh">
 <head>
   <meta charset="UTF-8">
-  <title>B站AI字幕</title>
+  <title>B站字幕提取</title>
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
     body {
-      width: 260px;
+      width: 380px;
       font-family: 'PingFang SC', 'Microsoft YaHei', sans-serif;
       background: #0d1117;
       color: #e6edf3;
     }
     .header {
       background: linear-gradient(135deg, #00a1d6, #0066cc);
-      padding: 16px;
+      padding: 14px 16px;
       display: flex;
       align-items: center;
       gap: 10px;
@@ -23,59 +23,17 @@
       background: white;
       border-radius: 50%;
       display: flex; align-items: center; justify-content: center;
-      font-size: 18px; flex-shrink: 0;
+      font-size: 17px; flex-shrink: 0;
     }
     .header h1 { font-size: 15px; font-weight: 600; }
-    .header p  { font-size: 11px; opacity: .85; margin-top: 2px; }
-    .body { padding: 16px; }
-    .info-box {
-      background: #161b22;
-      border: 1px solid #30363d;
-      border-radius: 8px;
-      padding: 12px;
-      margin-bottom: 12px;
-      font-size: 12px;
-      line-height: 1.7;
-      color: #8b949e;
-    }
-    .step { display: flex; align-items: flex-start; gap: 8px; margin-bottom: 6px; }
-    .step:last-child { margin-bottom: 0; }
-    .step-num {
-      background: #00a1d6; color: white;
-      width: 16px; height: 16px; border-radius: 50%;
-      font-size: 10px; display: flex; align-items: center; justify-content: center;
-      flex-shrink: 0; margin-top: 1px;
-    }
-    .btn {
-      display: block; width: 100%; padding: 10px;
-      border-radius: 8px; font-size: 13px; font-weight: 600;
-      cursor: pointer; text-align: center; border: none;
-      transition: opacity .2s; margin-bottom: 8px;
-    }
-    .btn:last-child { margin-bottom: 0; }
-    .btn:active { transform: scale(.97); }
-    .btn-primary { background: linear-gradient(135deg, #00a1d6, #0066cc); color: white; }
-    .btn-primary:hover { opacity: .85; }
-    .btn-secondary {
-      background: #161b22;
-      border: 1px solid #30363d;
-      color: #8b949e;
-    }
-    .btn-secondary:hover { border-color: #00a1d6; color: #00a1d6; }
-    .badge {
-      display: inline-block;
-      background: #1f2937; border: 1px solid #374151;
-      border-radius: 4px; padding: 1px 5px;
-      font-size: 10px; color: #9ca3af; font-family: monospace;
-    }
-    .tip { font-size: 11px; color: #484f58; text-align: center; margin-top: 10px; }
+    .header p  { font-size: 11px; opacity: .88; margin-top: 2px; }
+    .body { padding: 12px 16px 12px; }
 
-    /* workflow status badge */
     .status-row {
       display: flex; align-items: center; justify-content: space-between;
       background: #161b22; border: 1px solid #30363d;
-      border-radius: 8px; padding: 9px 12px;
-      margin-bottom: 12px; font-size: 12px;
+      border-radius: 8px; padding: 8px 12px;
+      margin-bottom: 10px; font-size: 12px;
     }
     .status-label { color: #8b949e; }
     .status-dot {
@@ -85,39 +43,112 @@
     }
     .dot-on  { background: #3fb950; box-shadow: 0 0 6px #3fb950; }
     .dot-off { background: #484f58; }
+
+    .btn {
+      display: block; width: 100%; padding: 9px;
+      border-radius: 8px; font-size: 13px; font-weight: 600;
+      cursor: pointer; text-align: center; border: none;
+      transition: opacity .2s, transform .1s; margin-bottom: 8px;
+    }
+    .btn:active { transform: scale(.98); }
+    .btn:disabled { opacity: .6; cursor: default; }
+    .btn-primary { background: linear-gradient(135deg, #00a1d6, #0066cc); color: white; }
+    .btn-primary:hover:enabled { opacity: .88; }
+    .btn-secondary {
+      background: #161b22; border: 1px solid #30363d; color: #8b949e;
+      margin-bottom: 0;
+    }
+    .btn-secondary:hover { border-color: #00a1d6; color: #00a1d6; }
+
+    .hide { display: none !important; }
+    .divider { height: 1px; background: #21262d; margin: 10px 0 8px; }
+
+    .res-head { margin-bottom: 8px; }
+    .res-title {
+      font-size: 12px; font-weight: 600; color: #e6edf3; line-height: 1.45;
+      display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+    .res-meta { font-size: 11px; color: #8b949e; margin-top: 4px; }
+
+    select {
+      width: 100%; margin-bottom: 8px;
+      background: #0d1117; color: #c9d1d9;
+      border: 1px solid #30363d; border-radius: 7px;
+      padding: 6px 8px; font-size: 12px; font-family: inherit;
+      outline: none; cursor: pointer;
+    }
+    select:focus { border-color: #00a1d6; }
+
+    .tabs { display: flex; gap: 6px; margin-bottom: 8px; align-items: center; }
+    .tab {
+      flex: 1; padding: 6px 0; border-radius: 7px;
+      border: 1px solid #30363d; background: transparent;
+      color: #8b949e; font-size: 12px; font-weight: 500;
+      cursor: pointer; transition: all .15s; font-family: inherit;
+    }
+    .tab:hover { border-color: #00a1d6; color: #00a1d6; }
+    .tab.active {
+      background: rgba(0, 161, 214, .15);
+      border-color: #00a1d6; color: #00a1d6;
+    }
+    .char-count {
+      font-size: 10px; color: #484f58; white-space: nowrap;
+      min-width: 46px; text-align: right;
+    }
+
+    #subText {
+      width: 100%; height: 156px; resize: none;
+      background: #0d1117; border: 1px solid #30363d; border-radius: 8px;
+      color: #c9d1d9; font-family: inherit; font-size: 12px; line-height: 1.7;
+      padding: 9px 10px; outline: none; margin-bottom: 8px;
+      white-space: pre-wrap; word-break: break-word;
+    }
+    #subText:focus { border-color: #00a1d6; }
+
+    .tip { font-size: 11px; color: #484f58; text-align: center; margin-top: 8px; line-height: 1.6; }
   </style>
 </head>
 <body>
   <div class="header">
-    <div class="logo">🤖</div>
+    <div class="logo">📝</div>
     <div>
-      <h1>B站AI字幕获取</h1>
-      <p>自动获取并输出到控制台</p>
+      <h1>B站字幕提取</h1>
+      <p>一键提取字幕 · 带时间轴 / 纯文本</p>
     </div>
   </div>
+
   <div class="body">
     <div class="status-row">
-      <span class="status-label">DeepSeek 工作流</span>
+      <span class="status-label">广告检测工作流</span>
       <span id="workflowStatus"><span class="status-dot dot-off"></span>未启用</span>
     </div>
-    <div class="info-box">
-      <div class="step">
-        <span class="step-num">1</span>
-        <span>打开任意 B 站视频页面</span>
+
+    <button class="btn btn-primary" id="runBtn">📝 提取当前视频字幕</button>
+    <button class="btn btn-secondary" id="optionsBtn">⚙️ 配置广告检测工作流</button>
+
+    <div id="result" class="hide">
+      <div class="divider"></div>
+      <div class="res-head">
+        <div class="res-title" id="resTitle">—</div>
+        <div class="res-meta" id="resMeta">—</div>
       </div>
-      <div class="step">
-        <span class="step-num">2</span>
-        <span>插件自动检测并获取AI字幕</span>
+
+      <select id="langSel" class="hide"></select>
+
+      <div class="tabs">
+        <button class="tab active" data-tab="timed">带时间轴</button>
+        <button class="tab" data-tab="plain">纯文本</button>
+        <span class="char-count" id="charCount"></span>
       </div>
-      <div class="step">
-        <span class="step-num">3</span>
-        <span>按 <span class="badge">F12</span> 打开控制台查看输出</span>
-      </div>
+
+      <textarea id="subText" readonly spellcheck="false"></textarea>
+      <button class="btn btn-primary" id="copyBtn">📋 复制（带时间轴）</button>
     </div>
-    <button class="btn btn-primary" id="runBtn">立即重新获取字幕</button>
-    <button class="btn btn-secondary" id="optionsBtn">⚙️ 配置 DeepSeek 工作流</button>
-    <p class="tip">字幕数据输出在浏览器控制台 Console 标签</p>
+
+    <p class="tip" id="tip">在 B 站视频页点击上方按钮提取字幕</p>
   </div>
+
   <script src="popup.js"></script>
 </body>
 </html>

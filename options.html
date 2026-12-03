@@ -36,16 +36,32 @@
     .field:last-child{margin-bottom:0}
     .field label{display:block;font-size:13px;font-weight:500;color:var(--mu);margin-bottom:7px}
     .req{color:var(--red);margin-left:3px}
-    input[type=password],textarea{width:100%;background:var(--bg);border:1px solid var(--bdr);border-radius:8px;color:var(--tx);font-family:inherit;font-size:13px;padding:10px 12px;outline:none;transition:border-color .15s;resize:vertical}
-    input[type=password]:focus,textarea:focus{border-color:var(--hl);box-shadow:0 0 0 3px rgba(0,161,214,.12)}
+    input[type=password],input[type=text],textarea{width:100%;background:var(--bg);border:1px solid var(--bdr);border-radius:8px;color:var(--tx);font-family:inherit;font-size:13px;padding:10px 12px;outline:none;transition:border-color .15s;resize:vertical}
+    input[type=password]:focus,input[type=text]:focus,textarea:focus{border-color:var(--hl);box-shadow:0 0 0 3px rgba(0,161,214,.12)}
     textarea{min-height:90px;line-height:1.6}
     .hint{font-size:11px;color:var(--mu);margin-top:6px;line-height:1.6}
     .hint a{color:var(--ac);text-decoration:none}
     .hint a:hover{text-decoration:underline}
-    .chips{display:flex;gap:8px;flex-wrap:wrap}
-    .chip{padding:5px 13px;border-radius:20px;border:1px solid var(--bdr);font-size:12px;font-weight:500;cursor:pointer;color:var(--mu);background:transparent;transition:all .15s}
-    .chip:hover{border-color:var(--ac);color:var(--ac)}
-    .chip.active{background:rgba(0,161,214,.15);border-color:var(--ac);color:var(--ac)}
+    .hint code{background:rgba(255,255,255,.07);padding:1px 4px;border-radius:3px}
+    .hint.ok{color:var(--grn)}
+    .hint.warn{color:#d29922}
+    .hint.err{color:var(--red)}
+    .model-row{display:flex;gap:8px;align-items:stretch}
+    .combo{position:relative;flex:1;min-width:0}
+    .combo input{width:100%;padding-right:34px}
+    .combo-btn{position:absolute;right:1px;top:1px;bottom:1px;width:32px;border:none;background:transparent;color:var(--mu);cursor:pointer;border-radius:0 7px 7px 0;display:flex;align-items:center;justify-content:center}
+    .combo-btn::after{content:'';display:block;width:0;height:0;border-left:4px solid transparent;border-right:4px solid transparent;border-top:5px solid currentColor;transition:none}
+    .combo-btn:hover{color:var(--ac)}
+    .combo-menu{display:none;position:absolute;left:0;right:0;top:calc(100% + 4px);z-index:60;background:#161b22;border:1px solid var(--bdr);border-radius:8px;box-shadow:0 10px 28px rgba(0,0,0,.6);max-height:232px;overflow-y:auto}
+    .combo-menu.open{display:block}
+    .combo-item{display:flex;align-items:baseline;justify-content:space-between;gap:10px;padding:7px 11px;font-size:12px;cursor:pointer;color:var(--tx)}
+    .combo-item:hover,.combo-item.active{background:rgba(0,161,214,.16)}
+    .combo-item.sel{color:var(--ac)}
+    .combo-item .nm{color:var(--mu);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .combo-empty{padding:9px 11px;font-size:12px;color:var(--mu)}
+    .btn-refresh{width:42px;flex-shrink:0;background:var(--sur);border:1px solid var(--bdr);border-radius:8px;color:var(--mu);font-size:15px;line-height:1;cursor:pointer;transition:all .15s;font-family:inherit}
+    .btn-refresh:hover{border-color:var(--ac);color:var(--ac)}
+    .btn-refresh:disabled{opacity:.5;cursor:default}
     .sdiv{font-size:11px;color:var(--mu);font-weight:600;text-transform:uppercase;letter-spacing:.06em;margin:16px 0 12px;padding-bottom:6px;border-bottom:1px solid var(--bdr)}
     .range-row{display:flex;align-items:center;gap:12px}
     .range-row input[type=range]{flex:1;accent-color:var(--ac);cursor:pointer}
@@ -151,12 +167,15 @@
       </div>
       <div class="field">
         <label>模型</label>
-        <div class="chips" id="chips_llm_model">
-          <button class="chip active" data-val="deepseek-v4-flash">deepseek-v4-flash</button>
-          <button class="chip" data-val="deepseek-v4-pro">deepseek-v4-pro</button>
-          <button class="chip" data-val="deepseek-reasoner">deepseek-reasoner</button>
+        <div class="model-row">
+          <div class="combo">
+            <input type="text" id="modelDeepseek" placeholder="deepseek-flash" autocomplete="off" spellcheck="false">
+            <button type="button" class="combo-btn" data-provider="deepseek" aria-label="展开模型列表"></button>
+            <div class="combo-menu" id="menuDeepseek"></div>
+          </div>
+          <button type="button" class="btn-refresh" id="refreshDeepseek" title="从 /models 拉取最新模型列表">↻</button>
         </div>
-        <input type="hidden" id="chips_llm_model_val" value="deepseek-chat">
+        <p class="hint" id="hintDeepseek">点右侧箭头选模型，也可直接输入。当前官方模型：<code>deepseek-flash</code>（V4.1-Flash）、<code>deepseek-v4-pro</code></p>
       </div>
     </div>
 
@@ -168,12 +187,15 @@
       </div>
       <div class="sdiv">文字模型</div>
       <div class="field">
-        <div class="chips" id="chips_qwen_text">
-          <button class="chip" data-val="qwen3.6-flash-2026-04-16">qwen3.6-flash</button>
-          <button class="chip" data-val="qwen3.7-plus">qwen3.7-plus</button>
-          <button class="chip" data-val="qwen3.7-max-2026-05-17">qwen3.7-max</button>
+        <div class="model-row">
+          <div class="combo">
+            <input type="text" id="modelQwen" placeholder="qwen3.8-flash" autocomplete="off" spellcheck="false">
+            <button type="button" class="combo-btn" data-provider="qwen" aria-label="展开模型列表"></button>
+            <div class="combo-menu" id="menuQwen"></div>
+          </div>
+          <button type="button" class="btn-refresh" id="refreshQwen" title="从 /models 拉取最新模型列表">↻</button>
         </div>
-        <input type="hidden" id="chips_qwen_text_val" value="qwen-turbo">
+        <p class="hint" id="hintQwen">点右侧箭头选模型，也可直接输入；列表由百炼 OpenAI 兼容接口的 <code>/models</code> 返回</p>
       </div>
     </div>
 
@@ -186,19 +208,29 @@
       </div>
       <div class="field">
         <label>模型</label>
-        <div class="chips" id="chips_doubao_model">
-          <button class="chip active" data-val="doubao-seed-2-0-pro-260215">Doubao-Seed-2.0-pro</button>
-          <button class="chip" data-val="doubao-seed-2-0-lite">Doubao-Seed-2.0-lite</button>
-          <button class="chip" data-val="doubao-1-5-pro-256225">Doubao-1.5-pro</button>
-          <button class="chip" data-val="doubao-1-5-lite">Doubao-1.5-lite</button>
+        <div class="model-row">
+          <div class="combo">
+            <input type="text" id="modelDoubao" placeholder="doubao-seed-2-0-pro-260215" autocomplete="off" spellcheck="false">
+            <button type="button" class="combo-btn" data-provider="doubao" aria-label="展开模型列表"></button>
+            <div class="combo-menu" id="menuDoubao"></div>
+          </div>
+          <button type="button" class="btn-refresh" id="refreshDoubao" title="从 /models 拉取最新模型列表">↻</button>
         </div>
-        <input type="hidden" id="chips_doubao_model_val" value="doubao-seed-2.0-pro">
+        <p class="hint" id="hintDoubao">点右侧箭头选模型，也可直接输入；列表由方舟 <code>/models</code> 按账号可见模型返回</p>
       </div>
       <div class="field">
         <label>API Endpoint（可选）</label>
-        <input type="text" id="doubaoEndpoint" placeholder="https://ark.cn-beijing.volces.com/api/v3/chat/completions" style="width:100%;background:var(--bg);border:1px solid var(--bdr);border-radius:8px;color:var(--tx);font-family:inherit;font-size:13px;padding:10px 12px;outline:none">
-        <p class="hint">默认为火山引擎方舟北京节点，如有自定义接入点可修改</p>
+        <input type="text" id="doubaoEndpoint" placeholder="https://ark.cn-beijing.volces.com/api/v3/chat/completions">
+        <p class="hint">默认为火山引擎方舟北京节点，如有自定义接入点可修改（模型列表会按该地址的 <code>/models</code> 拉取）</p>
       </div>
+    </div>
+
+    <div class="trow" style="border-top:1px solid var(--bdr);border-bottom:none;margin-top:6px;padding-top:18px;padding-bottom:0;margin-bottom:0">
+      <div>
+        <div class="lbl">开启思考模式</div>
+        <div class="sub">关闭时直接给结论，更快更省 token；开启后模型先推理再回答，疑难视频判断更准但更慢（对三个供应商都生效）</div>
+      </div>
+      <label class="sw"><input type="checkbox" id="thinkingEnabled"><span class="sl"></span></label>
     </div>
   </div>
 

@@ -6,6 +6,9 @@
   window.__biliSkip = true;
 
   var P  = '[B站跳广告]';
+  // 控制台默认只保留结果类日志；排查问题时把 DEBUG 改成 true 可看到完整过程
+  var DEBUG = false;
+  function dbg(m)   { if (DEBUG) console.log(P + ' ' + m); }
   function log(m)   { console.log(P + ' ' + m); }
   function warn(m)  { console.warn(P + ' ⚠️ ' + m); }
   function error(m) { console.error(P + ' ❌ ' + m); }
@@ -201,7 +204,7 @@
   function startMonitor(s, e, autoSkip) {
     stopMonitor();
     mon = { start: s, end: e, autoSkip: autoSkip, notified: false, undone: false };
-    log('📡 广告监控 ' + fmtT(s) + ' → ' + fmtT(e) + ' [' + (autoSkip ? '自动' : '手动') + ']');
+    dbg('📡 广告监控 ' + fmtT(s) + ' → ' + fmtT(e) + ' [' + (autoSkip ? '自动' : '手动') + ']');
     pollVideo();
   }
 
@@ -222,7 +225,7 @@
           // 用户手动拖回到广告段之前 → 重置 notified 允许再次触发
           if (localMon.notified && ct < localMon.start) {
             localMon.notified = false;
-            log('🔄 检测到手动拖动，重置广告监控');
+            dbg('🔄 检测到手动拖动，重置广告监控');
           }
 
           if (localMon.notified) return;
@@ -266,7 +269,7 @@
       body:  '广告片段：' + fmtT(s) + ' ~ ' + fmtT(e),
       btnPrimary: { text: '↩ 撤回', cb: function () {
         var vv = document.querySelector('video');
-        if (vv) { vv.currentTime = s; log('撤回跳过，回到 ' + fmtT(s)); }
+        if (vv) { vv.currentTime = s; dbg('撤回跳过，回到 ' + fmtT(s)); }
         if (mon) mon.undone = true;
       }},
       btnGhost: { text: '知道了', cb: function () {} },
@@ -275,18 +278,18 @@
   }
 
   function doAsk(v, s, e) {
-    log('❓ 检测到广告段，弹出询问 ' + fmtT(s) + ' → ' + fmtT(e));
+    dbg('❓ 检测到广告段，弹出询问 ' + fmtT(s) + ' → ' + fmtT(e));
     showCard({
       title: '📢 检测到疑似广告',
       body:  '广告片段：' + fmtT(s) + ' ~ ' + fmtT(e) + '<br>是否跳过？',
       btnPrimary: { text: '⏭ 跳过广告', cb: function () {
         var vv = document.querySelector('video');
-        if (vv) { vv.currentTime = e; vv.play(); log('手动确认跳过 → ' + fmtT(e)); }
+        if (vv) { vv.currentTime = e; vv.play(); dbg('手动确认跳过 → ' + fmtT(e)); }
       }},
       btnGhost: { text: '继续观看', cb: function () {
         var vv = document.querySelector('video');
         if (vv) vv.play();
-        log('用户选择继续观看广告');
+        dbg('用户选择继续观看广告');
       }},
       duration: 0
     });
@@ -324,7 +327,7 @@
     var r = await fetch('https://api.bilibili.com/x/player/wbi/v2?aid=' + aid + '&cid=' + cid, { credentials: 'include' });
     var d = await r.json();
     var list = (d.data && d.data.subtitle && d.data.subtitle.subtitles) ? d.data.subtitle.subtitles : [];
-    log('字幕列表: ' + list.length + ' 条 → ' + list.map(function (s) { return s.lan_doc; }).join(', '));
+    dbg('字幕列表: ' + list.length + ' 条 → ' + list.map(function (s) { return s.lan_doc; }).join(', '));
     return list;
   }
 
@@ -339,10 +342,130 @@
     return l.startsWith('ai') || d.includes('ai') || d.includes('自动生成');
   }
 
-  function subToText(data) {
-    if (!data.body || !data.body.length) return null;
-    return data.body.map(function (i) { return '[' + fmtT(i.from) + '] ' + i.content; }).join('\n');
+  // ── 字幕提取（两种版本：带时间轴 / 纯文本）────────────
+  function getPageIndex() {
+    var m = location.search.match(/[?&]p=(\d+)/);
+    return m ? parseInt(m[1], 10) : 1;
   }
+
+  function pickBestSub(subs) {
+    var zhAI = subs.filter(function (s) { return /zh/i.test(s.lan || '') && isAI(s); });
+    var zhCC = subs.filter(function (s) { return /zh/i.test(s.lan || '') && !isAI(s); });
+    var aiAll = subs.filter(isAI);
+    return zhAI[0] || zhCC[0] || aiAll[0] || subs[0];
+  }
+
+  // 带时间轴：每行 [mm:ss] 内容
+  function buildTimedText(body) {
+    return body.map(function (it) {
+      var c = String(it.content || '').trim();
+      if (!c) return '';
+      return '[' + fmtT(it.from) + '] ' + c;
+    }).filter(function (l) { return l; }).join('\n');
+  }
+
+  // 纯文本：按语义合并零碎字幕行，停顿处换段
+  function buildPlainText(body) {
+    var paras = [];
+    var buf = '';
+    var lastTo = null;
+
+    // 上一行结尾是中文则直接拼接，是拉丁字符则补一个空格
+    var isCJK = function (ch) { return /[\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]/.test(ch); };
+    var needSpace = function (prev, next) {
+      if (!/[A-Za-z0-9]/.test(next.charAt(0))) return false;
+      return !isCJK(prev.charAt(prev.length - 1));
+    };
+
+    body.forEach(function (it) {
+      var c = String(it.content || '').trim();
+      if (!c) return;
+
+      var gap = (lastTo === null) ? 0 : (it.from - lastTo);
+      if (buf && gap > 2.5) { paras.push(buf); buf = ''; }
+
+      if (buf && needSpace(buf, c)) buf += ' ';
+      buf += c;
+      lastTo = (typeof it.to === 'number') ? it.to : it.from;
+
+      if (/[。！？!?…；;.]$/.test(c) && buf.length >= 20) { paras.push(buf); buf = ''; }
+      else if (buf.length >= 200) { paras.push(buf); buf = ''; }
+    });
+    if (buf) paras.push(buf);
+
+    return paras.join('\n');
+  }
+
+  var subMemo = {};   // cid|lan -> { ts, data }
+
+  async function loadSubtitleBundle(aid, cid, preferLan) {
+    var subs = await getSubtitles(aid, cid);
+    if (!subs.length) throw new Error('该视频没有可用字幕');
+
+    var target = null;
+    if (preferLan) {
+      target = subs.filter(function (s) { return s.lan === preferLan; })[0] || null;
+    }
+    if (!target) target = pickBestSub(subs);
+
+    var memoKey = cid + '|' + target.lan;
+    var memo = subMemo[memoKey];
+    if (memo && Date.now() - memo.ts < DEBOUNCE) return memo.data;
+
+    var data = await fetchSubContent(target.subtitle_url);
+    if (!data || !Array.isArray(data.body) || !data.body.length) throw new Error('字幕内容为空');
+
+    var bundle = {
+      source: target.lan_doc || target.lan,
+      lan: target.lan,
+      isAI: isAI(target),
+      count: data.body.length,
+      timed: buildTimedText(data.body),
+      plain: buildPlainText(data.body),
+      list: subs.map(function (s) {
+        return { lan: s.lan, label: s.lan_doc || s.lan, ai: isAI(s) };
+      })
+    };
+
+    subMemo[memoKey] = { ts: Date.now(), data: bundle };
+    return bundle;
+  }
+
+  // ── 弹窗消息：提取字幕 ────────────────────────────────
+  try {
+    chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
+      if (!msg || msg.type !== 'BSK_GET_SUBS') return;
+
+      (async function () {
+        try {
+          var vid = getVid();
+          if (!vid) throw new Error('当前页面不是 B 站视频页');
+
+          var info = await getInfo(vid);
+          var page = info.pages[getPageIndex() - 1] || info.pages[0];
+          var bundle = await loadSubtitleBundle(info.aid, page.cid, msg.lan);
+
+          sendResponse({
+            ok: true,
+            title: info.title,
+            duration: info.duration || 0,
+            cid: page.cid,
+            source: bundle.source,
+            lan: bundle.lan,
+            isAI: bundle.isAI,
+            count: bundle.count,
+            timed: bundle.timed,
+            plain: bundle.plain,
+            list: bundle.list
+          });
+        } catch (e) {
+          sendResponse({ ok: false, error: e.message || String(e) });
+        }
+      })();
+
+      return true;   // 异步响应
+    });
+  } catch (e) {}
 
   // ── 弹幕 ──────────────────────────────────────────────
   async function getDanmaku(cid) {
@@ -471,7 +594,7 @@
   }
 
   function applyParsedResult(p, autoSkip, quiet) {
-    if (!quiet) log('📊 has_ad=' + p.has_ad + ' start=' + p.start_time + ' end=' + p.end_time);
+    if (!quiet) dbg('📊 has_ad=' + p.has_ad + ' start=' + p.start_time + ' end=' + p.end_time);
     if (p.has_ad) {
       if (p.end_time > p.start_time) {
         startMonitor(p.start_time, p.end_time, autoSkip);
@@ -508,10 +631,6 @@
   }
 
   function handleResult(raw, src, autoSkip, videoKey) {
-    console.group(P + ' 🤖 ' + src + ' 返回');
-    console.log('原始:', raw);
-    console.groupEnd();
-
     var p = parseLLMOutput(raw);
     if (!p) {
       var preview = String(raw || '').trim();
@@ -550,7 +669,6 @@
       if (choice && choice.message && Array.isArray(choice.message.reasoning_content)) {
         out = out || choice.message.reasoning_content.join('');
       }
-      console.log(P + ' token usage:', d.usage, 'finish_reason:', choice && choice.finish_reason);
       return { content: String(out).trim(), finishReason: choice && choice.finish_reason };
     } catch (e) {
       if (e.name === 'AbortError') throw new Error('请求超时（' + Math.round(timeoutMs / 1000) + 's）');
@@ -573,12 +691,12 @@
     } else if (isQwen) {
       endpoint = 'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions';
       apiKey = cfg.qwenApiKey;
-      model = cfg.qwenTextModel || 'qwen-turbo';
+      model = cfg.qwenTextModel || 'qwen3.8-flash';
       name = '通义千问';
     } else {
       endpoint = 'https://api.deepseek.com/chat/completions';
       apiKey = cfg.llmApiKey;
-      model = cfg.llmModel || 'deepseek-v4-flash';
+      model = cfg.llmModel || 'deepseek-flash';
       name = 'DeepSeek';
     }
     var autoSkip = cfg.autoSkip !== false;
@@ -586,17 +704,26 @@
     var timeoutMs = isDanmaku ? 120000 : 90000;
     var maxAttempts = 3;
 
-    log('🤖 ' + name + ' (' + model + ') [' + mode + '] autoSkip=' + autoSkip + ' timeout=' + (timeoutMs / 1000) + 's');
+    dbg('🤖 ' + name + ' (' + model + ') [' + mode + '] autoSkip=' + autoSkip + ' timeout=' + (timeoutMs / 1000) + 's');
     showStatus('🤖 ' + name + ' 分析中...');
+
+    // 思考模式：DeepSeek / 豆包用 thinking.type，通义千问用顶层 enable_thinking
+    var thinking = cfg.thinkingEnabled === true;
 
     var userMsg = '视频标题：《' + title + '》\n视频ID：' + key + '\n\n' + content;
     var body = {
-      model: model, temperature: 0.1, max_tokens: 1024, stream: false,
+      model: model, temperature: 0.1, stream: false,
+      // 思考内容也计入 max_tokens，开启思考时给更宽的上限，少走一轮截断重试
+      max_tokens: thinking ? 2048 : 1024,
       messages: [
         { role: 'system', content: cfg.llmPrompt },
         { role: 'user',   content: userMsg }
       ]
     };
+
+    if (isQwen) body.enable_thinking = thinking;
+    else body.thinking = { type: thinking ? 'enabled' : 'disabled' };
+    dbg('思考模式: ' + (thinking ? '开启' : '关闭'));
 
     var lastErr = null;
     for (var attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -622,6 +749,12 @@
       } catch (e) {
         lastErr = e;
         warn('LLM 请求失败: ' + e.message + (attempt < maxAttempts ? '，准备重试' : ''));
+        // 个别模型不支持思考开关参数，去掉再试，避免连续 400
+        if (/thinking/i.test(e.message) && (body.thinking || body.enable_thinking !== undefined)) {
+          delete body.thinking;
+          delete body.enable_thinking;
+          dbg('模型不支持思考开关参数，后续请求已移除该参数');
+        }
       }
     }
     throw lastErr || new Error(name + ' 分析失败');
@@ -631,12 +764,12 @@
   async function run(vid, aid, cid, duration, title) {
     var cfg = await new Promise(function (resolve) {
       chrome.storage.sync.get([
-        'workflowEnabled', 'autoSkip', 'danmakuFallback', 'llmProvider', 'llmApiKey', 'llmModel',
+        'workflowEnabled', 'autoSkip', 'danmakuFallback', 'thinkingEnabled', 'llmProvider', 'llmApiKey', 'llmModel',
         'qwenApiKey', 'qwenTextModel', 'doubaoApiKey', 'doubaoModel', 'doubaoEndpoint', 'llmPrompt', 'danmakuSampleSize'
       ], resolve);
     });
 
-    if (!cfg.workflowEnabled) { log('工作流未启用'); return; }
+    if (!cfg.workflowEnabled) { dbg('工作流未启用'); return; }
     var apiKey = cfg.llmProvider === 'qwen' ? cfg.qwenApiKey : (cfg.llmProvider === 'doubao' ? cfg.doubaoApiKey : cfg.llmApiKey);
     if (!apiKey) { warn('请在设置页填写 API Key'); return; }
 
@@ -646,25 +779,13 @@
     showStatus('🔍 查找字幕...');
     var subText = null, subSource = '';
     try {
-      var subs = await getSubtitles(aid, cid);
-      if (subs.length) {
-        var aiZh  = subs.filter(function (s) { return isAI(s) && (s.lan || '').includes('zh'); });
-        var aiAny = subs.filter(function (s) { return isAI(s); });
-        var target = aiZh[0] || aiAny[0] || subs[0];
-        log('命中字幕: ' + target.lan_doc);
-        var data = await fetchSubContent(target.subtitle_url);
-        subText = subToText(data);
-        subSource = target.lan_doc;
-        if (subText) {
-          log('✅ 字幕 ' + subSource + '，共 ' + (data.body ? data.body.length : 0) + ' 条');
-          console.group(P + ' 字幕');
-          console.log(subText.slice(0, 3000) + (subText.length > 3000 ? '\n...' : ''));
-          console.groupEnd();
-        }
-      } else {
-        log('无字幕，使用弹幕');
-      }
-    } catch (e) { warn('字幕出错: ' + e.message); }
+      var bundle = await loadSubtitleBundle(aid, cid, null);
+      subText = bundle.timed;
+      subSource = bundle.source;
+      dbg('字幕 ' + subSource + '，共 ' + bundle.count + ' 条');
+    } catch (e) {
+      dbg('字幕不可用: ' + e.message);
+    }
 
     if (subText) {
       await callLLM(cfg, subText, title, vid.key, '字幕/' + subSource);
@@ -673,24 +794,19 @@
 
     // Step 2: 弹幕
     if (cfg.danmakuFallback) {
-      log('无字幕，使用弹幕 sampleSize=' + sampleSize);
       showStatus('📥 获取弹幕...');
       var items = await getDanmaku(cid);
       if (!items.length) { warn('无弹幕'); hideStatus(); return; }
-      log('弹幕 ' + items.length + ' 条');
 
       var danText = danmakuToText(items, duration, sampleSize);
       if (!danText) { warn('弹幕格式化失败'); hideStatus(); return; }
-
-      console.group(P + ' 弹幕分析数据');
-      console.log('条数:', items.length, '| sampleSize:', sampleSize);
-      console.log('发送给LLM的内容:\n' + danText);
-      console.groupEnd();
+      dbg('弹幕 ' + items.length + ' 条，sampleSize=' + sampleSize);
 
       await callLLM(cfg, danText, title, vid.key, '弹幕');
     } else {
       log('无字幕，且未开启弹幕兜底模式，跳过');
       showStatus('无字幕，且未开启弹幕兜底模式，跳过');
+      setTimeout(hideStatus, 4000);
     }
   }
 
@@ -703,7 +819,7 @@
       var cfg = await new Promise(function (resolve) {
         chrome.storage.sync.get(['workflowEnabled', 'autoSkip'], resolve);
       });
-      if (!cfg.workflowEnabled) { log('工作流未启用'); return; }
+      if (!cfg.workflowEnabled) { dbg('工作流未启用'); return; }
 
       var autoSkip = cfg.autoSkip !== false;
       var cache = getCache(vid.key);
@@ -713,7 +829,7 @@
         if (!alreadyApplied) {
           markCacheApplied(vid.key);
           var ageSec = Math.round((Date.now() - cache.ts) / 1000);
-          log(vid.key + ' 5min 内已分析，沿用 session 缓存（' + ageSec + 's 前）');
+          dbg(vid.key + ' 5min 内已分析，沿用 session 缓存（' + ageSec + 's 前）');
         }
         stopMonitor();
         applyParsedResult(cache.result, autoSkip, alreadyApplied);
@@ -721,17 +837,17 @@
       }
 
       if (inflight[vid.key]) {
-        log(vid.key + ' 本页分析进行中，跳过重复请求');
+        dbg(vid.key + ' 本页分析进行中，跳过重复请求');
         return;
       }
 
       inflight[vid.key] = true;
-      log('开始处理 ' + vid.key);
       stopMonitor();
 
       var info = await getInfo(vid);
-      log('《' + info.title + '》 时长 ' + fmtT(info.duration || 0));
-      await run(vid, info.aid, info.pages[0].cid, info.duration, info.title);
+      var page = info.pages[getPageIndex() - 1] || info.pages[0];
+      dbg('《' + info.title + '》 时长 ' + fmtT(info.duration || 0));
+      await run(vid, info.aid, page.cid, info.duration, info.title);
     } catch (e) {
       clearCache(vid.key);
       error('视频处理失败: ' + e.message);
@@ -743,7 +859,6 @@
 
   // ── 全屏变化：重建弹窗容器 ────────────────────────────
   document.addEventListener('fullscreenchange', function () {
-    log('🔄 fullscreenchange，重建弹窗容器');
     var old = document.getElementById('_bsk_anchor');
     if (old) old.remove();
     setTimeout(function () { ensureAnchor(); }, 400);
