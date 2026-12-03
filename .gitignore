@@ -1,0 +1,13 @@
+# WorkBuddy 工作区数据（记忆、本地缓存）
+.workbuddy/
+
+# 系统 / 编辑器
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+
+# 日志与临时文件
+*.log
+*.tmp
