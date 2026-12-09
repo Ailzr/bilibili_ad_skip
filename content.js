@@ -13,39 +13,93 @@
   function warn(m)  { console.warn(P + ' ⚠️ ' + m); }
   function error(m) { console.error(P + ' ❌ ' + m); }
 
-  // ── sessionStorage 缓存（跨页防抖 + 结果复用）───────
-  var CACHE_PREFIX = 'bsk_';
-  var DEBOUNCE = 5 * 60 * 1000;
+  // ── chrome.storage.local 缓存（3天有效 + 上限200条 + 跨页防抖）──
+  var CACHE_STORAGE_KEY = 'bsk_ad_cache';
+  var CACHE_TTL = 3 * 24 * 60 * 60 * 1000;
+  var CACHE_MAX_ENTRIES = 200;
+  var SUB_MEMO_TTL = 5 * 60 * 1000;
   var APPLY_DEDUP_MS = 30 * 1000;
   var inflight = {};
+  var lastApplied = {};
 
-  function cacheStorageKey(k) { return CACHE_PREFIX + k; }
-  function getCache(k) {
-    try {
-      var raw = sessionStorage.getItem(cacheStorageKey(k));
-      return raw ? JSON.parse(raw) : null;
-    } catch (e) { return null; }
+  function loadAllCache() {
+    return new Promise(function (resolve) {
+      try {
+        chrome.storage.local.get([CACHE_STORAGE_KEY], function (res) {
+          if (chrome.runtime && chrome.runtime.lastError) { resolve({}); return; }
+          var m = res && res[CACHE_STORAGE_KEY];
+          resolve((m && typeof m === 'object') ? m : {});
+        });
+      } catch (e) { resolve({}); }
+    });
   }
-  function setCache(k, data) {
-    try {
-      sessionStorage.setItem(cacheStorageKey(k), JSON.stringify(data));
-    } catch (e) { warn('session 缓存写入失败: ' + e.message); }
+
+  function saveAllCache(map) {
+    return new Promise(function (resolve) {
+      try {
+        var obj = {};
+        obj[CACHE_STORAGE_KEY] = map;
+        chrome.storage.local.set(obj, function () {
+          if (chrome.runtime && chrome.runtime.lastError) {
+            warn('本地缓存写入失败: ' + chrome.runtime.lastError.message);
+          }
+          resolve();
+        });
+      } catch (e) {
+        warn('本地缓存写入失败: ' + e.message);
+        resolve();
+      }
+    });
   }
-  function clearCache(k) {
-    try { sessionStorage.removeItem(cacheStorageKey(k)); } catch (e) {} 
+
+  function loadSyncConfig(keys) {
+    return new Promise(function (resolve) {
+      try {
+        chrome.storage.sync.get(keys, function (res) {
+          if (chrome.runtime && chrome.runtime.lastError) { resolve({}); return; }
+          resolve((res && typeof res === 'object') ? res : {});
+        });
+      } catch (e) { resolve({}); }
+    });
+  }
+
+  function pruneCacheMap(map) {
+    var now = Date.now();
+    Object.keys(map).forEach(function (k) {
+      var it = map[k];
+      if (!it || !it.ts || now - it.ts > CACHE_TTL) delete map[k];
+    });
+    var keys = Object.keys(map);
+    if (keys.length > CACHE_MAX_ENTRIES) {
+      keys.sort(function (a, b) { return (map[a].ts || 0) - (map[b].ts || 0); });
+      var excess = keys.length - CACHE_MAX_ENTRIES;
+      for (var i = 0; i < excess; i++) delete map[keys[i]];
+    }
+    return map;
+  }
+
+  async function getCache(k) {
+    var map = await loadAllCache();
+    var it = map[k];
+    if (!it || !it.ts || Date.now() - it.ts > CACHE_TTL) return null;
+    return it;
+  }
+
+  async function setCache(k, data) {
+    var map = await loadAllCache();
+    map[k] = data;
+    pruneCacheMap(map);
+    await saveAllCache(map);
   }
 
   function isFreshCache(c) {
-    return c && c.ts && Date.now() - c.ts <= DEBOUNCE;
+    return c && c.ts && Date.now() - c.ts <= CACHE_TTL;
   }
-  function shouldSkipDuplicateCacheApply(cache) {
-    return cache && cache.appliedAt && Date.now() - cache.appliedAt < APPLY_DEDUP_MS;
+  function shouldSkipDuplicateCacheApply(k) {
+    return lastApplied[k] && Date.now() - lastApplied[k] < APPLY_DEDUP_MS;
   }
   function markCacheApplied(k) {
-    var c = getCache(k);
-    if (!c) return;
-    c.appliedAt = Date.now();
-    setCache(k, c);
+    lastApplied[k] = Date.now();
   }
 
   function sleep(ms) {
@@ -189,9 +243,10 @@
 
   // ── 时间工具 ──────────────────────────────────────────
   function fmtT(sec) {
+    sec = Math.max(0, Math.floor(Number(sec) || 0));
     var h = Math.floor(sec / 3600);
     var m = Math.floor((sec % 3600) / 60);
-    var s = Math.floor(sec % 60);
+    var s = sec % 60;
     if (h > 0) return pad(h) + ':' + pad(m) + ':' + pad(s);
     return pad(m) + ':' + pad(s);
   }
@@ -200,6 +255,7 @@
   // ── 广告监控（核心修复：定时轮询 video 元素）───────────
   var mon = null;
   var monitorTimer = null;
+  var monitorCleanups = [];
 
   function startMonitor(s, e, autoSkip) {
     stopMonitor();
@@ -240,19 +296,10 @@
         }
 
         v.addEventListener('timeupdate', tick);
-
-        // 当 mon 被 stopMonitor 清掉时，解绑
-        var origStop = stopMonitor;
-        var _origMon = mon;
-        var cleanup = function () {
+        monitorCleanups.push(function () {
           v.removeEventListener('timeupdate', tick);
-          if (v._bskBound) v._bskBound = false;
-        };
-        // 修补 stopMonitor 以清理监听
-        stopMonitor = function () {
-          cleanup();
-          origStop();
-        };
+          v._bskBound = false;
+        });
       }
     }
 
@@ -277,6 +324,14 @@
     });
   }
 
+  function safePlay(v) {
+    if (!v || typeof v.play !== 'function') return;
+    try {
+      var p = v.play();
+      if (p && typeof p.catch === 'function') p.catch(function () {});
+    } catch (e) {}
+  }
+
   function doAsk(v, s, e) {
     dbg('❓ 检测到广告段，弹出询问 ' + fmtT(s) + ' → ' + fmtT(e));
     showCard({
@@ -284,11 +339,11 @@
       body:  '广告片段：' + fmtT(s) + ' ~ ' + fmtT(e) + '<br>是否跳过？',
       btnPrimary: { text: '⏭ 跳过广告', cb: function () {
         var vv = document.querySelector('video');
-        if (vv) { vv.currentTime = e; vv.play(); dbg('手动确认跳过 → ' + fmtT(e)); }
+        if (vv) { vv.currentTime = e; safePlay(vv); dbg('手动确认跳过 → ' + fmtT(e)); }
       }},
       btnGhost: { text: '继续观看', cb: function () {
         var vv = document.querySelector('video');
-        if (vv) vv.play();
+        if (vv) safePlay(vv);
         dbg('用户选择继续观看广告');
       }},
       duration: 0
@@ -297,6 +352,10 @@
 
   function stopMonitor() {
     clearTimeout(monitorTimer);
+    monitorTimer = null;
+    while (monitorCleanups.length) {
+      try { monitorCleanups.pop()(); } catch (e) {}
+    }
     if (mon) {
       // 清理所有 video 的绑定标记（下次 poll 会重新绑定）
       document.querySelectorAll('video').forEach(function (v) { v._bskBound = false; });
@@ -318,6 +377,7 @@
   async function getInfo(vid) {
     var p = vid.type === 'bvid' ? 'bvid=' + vid.value : 'aid=' + vid.value;
     var r = await fetch('https://api.bilibili.com/x/web-interface/view?' + p, { credentials: 'include' });
+    if (!r.ok) throw new Error('视频信息 HTTP ' + r.status);
     var d = await r.json();
     if (d.code !== 0) throw new Error('视频信息失败: ' + d.message);
     return d.data;
@@ -325,6 +385,7 @@
 
   async function getSubtitles(aid, cid) {
     var r = await fetch('https://api.bilibili.com/x/player/wbi/v2?aid=' + aid + '&cid=' + cid, { credentials: 'include' });
+    if (!r.ok) throw new Error('字幕列表 HTTP ' + r.status);
     var d = await r.json();
     var list = (d.data && d.data.subtitle && d.data.subtitle.subtitles) ? d.data.subtitle.subtitles : [];
     dbg('字幕列表: ' + list.length + ' 条 → ' + list.map(function (s) { return s.lan_doc; }).join(', '));
@@ -333,7 +394,9 @@
 
   async function fetchSubContent(url) {
     var u = url.startsWith('//') ? 'https:' + url : url;
-    return (await fetch(u)).json();
+    var r = await fetch(u);
+    if (!r.ok) throw new Error('字幕下载 HTTP ' + r.status);
+    return r.json();
   }
 
   function isAI(s) {
@@ -345,7 +408,21 @@
   // ── 字幕提取（两种版本：带时间轴 / 纯文本）────────────
   function getPageIndex() {
     var m = location.search.match(/[?&]p=(\d+)/);
-    return m ? parseInt(m[1], 10) : 1;
+    return m ? Math.max(1, parseInt(m[1], 10) || 1) : 1;
+  }
+
+  function getCurrentCacheKey() {
+    var vid = getVid();
+    return vid ? (vid.key + '_p' + getPageIndex()) : null;
+  }
+
+  function resolvePageInfo(info) {
+    var pages = Array.isArray(info && info.pages) ? info.pages : [];
+    var page = pages[getPageIndex() - 1] || pages[0] || {};
+    return {
+      cid: page.cid || (info && info.cid),
+      duration: page.duration || (info && info.duration) || 0
+    };
   }
 
   function pickBestSub(subs) {
@@ -362,6 +439,92 @@
       if (!c) return '';
       return '[' + fmtT(it.from) + '] ' + c;
     }).filter(function (l) { return l; }).join('\n');
+  }
+
+  // 超长字幕分段：超过 15000 字直接按段切分（带 45 秒重叠）
+  var SUB_CHUNK_THRESHOLD   = 15000;
+  var SUB_CHUNK_SIZE        = 15000;
+  var SUB_CHUNK_OVERLAP_SEC = 45;
+
+  function parseLineTimeSec(line) {
+    var m = String(line || '').match(/^\[(\d+):(\d{2})(?::(\d{2}))?\]/);
+    if (!m) return null;
+    if (m[3] !== undefined) return parseInt(m[1], 10) * 3600 + parseInt(m[2], 10) * 60 + parseInt(m[3], 10);
+    return parseInt(m[1], 10) * 60 + parseInt(m[2], 10);
+  }
+
+  function splitTimedLines(text, maxChars, overlapSec) {
+    var lines = String(text || '').split('\n').filter(function (l) { return l; });
+    if (!lines.length) return [];
+
+    // 预计算每个位置到末尾的字符数，用于均匀分段（避免出现 15000 + 500 这种极短尾段）
+    var suffixLen = new Array(lines.length + 1);
+    suffixLen[lines.length] = 0;
+    for (var i = lines.length - 1; i >= 0; i--) {
+      suffixLen[i] = lines[i].length + (i < lines.length - 1 ? 1 + suffixLen[i + 1] : 0);
+    }
+
+    var totalLen = suffixLen[0];
+    if (totalLen <= maxChars) return [lines.join('\n')];
+
+    var estOverlap = overlapSec > 0 ? Math.min(800, Math.floor(maxChars * 0.05)) : 0;
+    var totalChunks = Math.max(2, Math.ceil(Math.max(1, totalLen - estOverlap) / Math.max(1, maxChars - estOverlap)));
+
+    var chunks = [];
+    var idx = 0;
+    while (idx < lines.length) {
+      var startIdx = idx;
+      var remainingLen = suffixLen[idx];
+      var target = maxChars;
+      if (remainingLen > maxChars) {
+        var remainingChunks = Math.max(totalChunks - chunks.length, Math.ceil(remainingLen / maxChars));
+        target = Math.min(maxChars, Math.ceil(remainingLen / remainingChunks));
+      }
+
+      var cur = [];
+      var len = 0;
+      while (idx < lines.length) {
+        var line = lines[idx];
+        var add = (cur.length ? 1 : 0) + line.length;
+        if (cur.length > 0 && len + add > target) break;
+        cur.push(line);
+        len += add;
+        idx++;
+      }
+      chunks.push(cur.join('\n'));
+      if (idx >= lines.length) break;
+
+      // 段间保留 overlapSec 重叠，避免广告跨在切分边界处被截断
+      var lastT = parseLineTimeSec(cur[cur.length - 1]);
+      if (cur.length > 1 && lastT !== null && overlapSec > 0) {
+        var back = idx;
+        var minBack = Math.max(startIdx + 1, idx - Math.max(1, Math.floor(cur.length * 0.3)));
+        while (back > minBack) {
+          var t = parseLineTimeSec(lines[back - 1]);
+          if (t === null || t > lastT || lastT - t > overlapSec) break;
+          back--;
+        }
+        if (back > startIdx && back < idx) idx = back;
+      }
+    }
+    return chunks;
+  }
+
+  function mergeAdSegments(segments) {
+    if (!segments.length) return null;
+    var sorted = segments.slice().sort(function (a, b) { return a.start_time - b.start_time; });
+    var merged = [{ start_time: sorted[0].start_time, end_time: sorted[0].end_time }];
+    for (var i = 1; i < sorted.length; i++) {
+      var prev = merged[merged.length - 1];
+      var cur = sorted[i];
+      if (cur.start_time <= prev.end_time + 15) {
+        if (cur.end_time > prev.end_time) prev.end_time = cur.end_time;
+      } else {
+        merged.push({ start_time: cur.start_time, end_time: cur.end_time });
+      }
+    }
+    merged.sort(function (a, b) { return (b.end_time - b.start_time) - (a.end_time - a.start_time); });
+    return { has_ad: true, start_time: merged[0].start_time, end_time: merged[0].end_time };
   }
 
   // 纯文本：按语义合并零碎字幕行，停顿处换段
@@ -410,7 +573,7 @@
 
     var memoKey = cid + '|' + target.lan;
     var memo = subMemo[memoKey];
-    if (memo && Date.now() - memo.ts < DEBOUNCE) return memo.data;
+    if (memo && Date.now() - memo.ts < SUB_MEMO_TTL) return memo.data;
 
     var data = await fetchSubContent(target.subtitle_url);
     if (!data || !Array.isArray(data.body) || !data.body.length) throw new Error('字幕内容为空');
@@ -427,7 +590,11 @@
       })
     };
 
-    subMemo[memoKey] = { ts: Date.now(), data: bundle };
+    var now = Date.now();
+    Object.keys(subMemo).forEach(function (mk) {
+      if (now - subMemo[mk].ts >= SUB_MEMO_TTL) delete subMemo[mk];
+    });
+    subMemo[memoKey] = { ts: now, data: bundle };
     return bundle;
   }
 
@@ -442,13 +609,13 @@
           if (!vid) throw new Error('当前页面不是 B 站视频页');
 
           var info = await getInfo(vid);
-          var page = info.pages[getPageIndex() - 1] || info.pages[0];
+          var page = resolvePageInfo(info);
           var bundle = await loadSubtitleBundle(info.aid, page.cid, msg.lan);
 
           sendResponse({
             ok: true,
             title: info.title,
-            duration: info.duration || 0,
+            duration: page.duration,
             cid: page.cid,
             source: bundle.source,
             lan: bundle.lan,
@@ -485,16 +652,18 @@
   }
 
   function isAirdrop(text) {
-    return /空降\s*\d+[:：分]\d+/.test(text) || /^空降\d+$/.test(text.trim());
+    return /空降\s*\d+[:：分]\d+(?:[:：秒]\d+)?/.test(text) || /^空降\d+$/.test(text.trim());
   }
   function isThanks(text) {
     return /^(谢谢|感谢)/.test(text);
   }
   function extractAirdropTime(text) {
+    var mh = text.match(/空降\s*(\d+)[:：](\d{2})[:：](\d{2})/);
+    if (mh) return parseInt(mh[1], 10) * 3600 + parseInt(mh[2], 10) * 60 + parseInt(mh[3], 10);
     var m = text.match(/空降\s*(\d+)[:：分](\d+)/);
-    if (m) return parseInt(m[1]) * 60 + parseInt(m[2]);
+    if (m) return parseInt(m[1], 10) * 60 + parseInt(m[2], 10);
     var m2 = text.match(/空降\s*(\d+)/);
-    if (m2) return parseInt(m2[1]);
+    if (m2) return parseInt(m2[1], 10);
     return null;
   }
 
@@ -506,8 +675,9 @@
     var buckets = {};
     items.forEach(function (item) {
       var k = Math.floor(item.t / BUCKET) * BUCKET;
-      if (!buckets[k]) buckets[k] = { normal: [], airdrop: [], thanks: [] };
+      if (!buckets[k]) buckets[k] = { normal: [], airdrop: [], thanks: [], total: 0 };
       var b = buckets[k];
+      b.total++;
       if (isAirdrop(item.s)) {
         if (b.airdrop.length < 3) b.airdrop.push(item.s);
       } else if (isThanks(item.s)) {
@@ -522,7 +692,7 @@
     var keys = Object.keys(buckets).map(Number).sort(function (a, b) { return a - b; });
     keys.forEach(function (k) {
       var b = buckets[k];
-      var total = items.filter(function (i) { return i.t >= k && i.t < k + BUCKET; }).length;
+      var total = b.total;
       if (b.airdrop.length === 0 && b.thanks.length === 0 && b.normal.length < 2) return;
       var parts = [];
       if (b.airdrop.length > 0) parts.push('[⭐空降] ' + b.airdrop.join(' | '));
@@ -578,29 +748,63 @@
     return null;
   }
 
+  function parseTimeValue(v) {
+    if (typeof v === 'number') return isFinite(v) ? Math.round(v) : NaN;
+    if (typeof v === 'string') {
+      var s = v.trim();
+      if (!s) return NaN;
+      var hm = s.match(/^(\d+):(\d{2})(?::(\d{2}))?$/);
+      if (hm) {
+        if (hm[3] !== undefined) return parseInt(hm[1], 10) * 3600 + parseInt(hm[2], 10) * 60 + parseInt(hm[3], 10);
+        return parseInt(hm[1], 10) * 60 + parseInt(hm[2], 10);
+      }
+      var n = Number(s);
+      return isFinite(n) ? Math.round(n) : NaN;
+    }
+    return NaN;
+  }
+
+  function normalizeAdResult(obj) {
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
+    var hasAd;
+    if (typeof obj.has_ad === 'boolean') hasAd = obj.has_ad;
+    else if (typeof obj.has_ad === 'string') {
+      var low = obj.has_ad.trim().toLowerCase();
+      if (low === 'true') hasAd = true;
+      else if (low === 'false') hasAd = false;
+      else return null;
+    } else {
+      return null;
+    }
+    if (!hasAd) return { has_ad: false, start_time: 0, end_time: 0 };
+    var st = parseTimeValue(obj.start_time);
+    var en = parseTimeValue(obj.end_time);
+    if (!isFinite(st) || !isFinite(en) || st < 0 || en <= st) return null;
+    return { has_ad: true, start_time: st, end_time: en };
+  }
+
   function parseLenientAdJson(text) {
     var s = String(text || '');
-    var hasM = s.match(/"has_ad"\s*:\s*(true|false)/i);
-    var stM = s.match(/"start_time"\s*:\s*(\d+)/);
-    var enM = s.match(/"end_time"\s*:\s*(\d+)/);
-    if (!hasM || !stM) return null;
+    var hasM = s.match(/"has_ad"\s*:\s*"?(true|false)"?/i);
+    if (!hasM) return null;
     var has_ad = hasM[1].toLowerCase() === 'true';
-    var start_time = parseInt(stM[1], 10);
-    var end_time;
-    if (enM) end_time = parseInt(enM[1], 10);
-    else if (!has_ad) end_time = 0;
-    else return null;
-    return { has_ad: has_ad, start_time: start_time, end_time: end_time };
+    if (!has_ad) return { has_ad: false, start_time: 0, end_time: 0 };
+    var stM = s.match(/"start_time"\s*:\s*"?(\d+(?:\.\d+)?|\d+:\d{2}(?::\d{2})?)"?/);
+    var enM = s.match(/"end_time"\s*:\s*"?(\d+(?:\.\d+)?|\d+:\d{2}(?::\d{2})?)"?/);
+    if (!stM || !enM) return null;
+    return normalizeAdResult({ has_ad: true, start_time: stM[1], end_time: enM[1] });
   }
 
   function applyParsedResult(p, autoSkip, quiet) {
-    if (!quiet) dbg('📊 has_ad=' + p.has_ad + ' start=' + p.start_time + ' end=' + p.end_time);
-    if (p.has_ad) {
-      if (p.end_time > p.start_time) {
-        startMonitor(p.start_time, p.end_time, autoSkip);
-      } else if (!quiet) {
-        warn('时间无效 start=' + p.start_time + ' end=' + p.end_time);
-      }
+    var norm = normalizeAdResult(p);
+    if (!norm) {
+      if (!quiet) warn('广告结果无效，跳过应用');
+      hideStatus();
+      return;
+    }
+    if (!quiet) dbg('📊 has_ad=' + norm.has_ad + ' start=' + norm.start_time + ' end=' + norm.end_time);
+    if (norm.has_ad) {
+      startMonitor(norm.start_time, norm.end_time, autoSkip);
     } else if (!quiet) {
       log('✅ 未检测到广告');
     }
@@ -614,7 +818,7 @@
     var clean = stripOuterCodeFence(s0.split('`json').join('').split('`').join('').trim());
 
     var tryParse = function (txt) {
-      try { return JSON.parse(txt); } catch (e) { return null; }
+      try { return normalizeAdResult(JSON.parse(txt)); } catch (e) { return null; }
     };
 
     var p = tryParse(clean);
@@ -630,22 +834,8 @@
     return p;
   }
 
-  function handleResult(raw, src, autoSkip, videoKey) {
-    var p = parseLLMOutput(raw);
-    if (!p) {
-      var preview = String(raw || '').trim();
-      warn('JSON解析失败' + (preview ? ': ' + preview.slice(0, 500) : '（LLM 返回空内容）'));
-      hideStatus();
-      return null;
-    }
-
-    if (videoKey) saveResultCache(videoKey, p);
-    applyParsedResult(p, autoSkip);
-    return p;
-  }
-
   function saveResultCache(k, result) {
-    setCache(k, { ts: Date.now(), result: result });
+    return setCache(k, { ts: Date.now(), result: result });
   }
 
   var DEFAULT_PROMPT_SUBTITLE = '你是B站视频商单广告检测助手。我会提供视频标题和带时间轴的字幕（每行格式为 [mm:ss] 内容 或 [hh:mm:ss] 内容），请判断视频中是否存在UP主口播的商业广告/恰饭/赞助推广片段。\n\n【识别标准】\n1. 属于广告：UP主在正片中插入或片头/片尾口播的第三方商业推广，常见特征包括：生硬或丝滑转场引入产品、集中介绍卖点/参数/价格优惠、引导点击评论区置顶链接/小黄车/领券/下单/搜口令等（如转转、妙界、拼多多、各类数码/按摩仪/零食/游戏/APP推广等，不限于此）。\n2. 不属于广告：结合视频标题判断，若视频主题本身就是评测/介绍/讨论某产品或品牌，其正文内容不算广告；仅顺口提及品牌、无导购意图的片段不算广告；单纯的“一键三连/点赞关注/充电”等互动不算广告。\n3. 拿不准时宁可判定无广告，避免误跳正片。\n\n【时间范围确定】\n- start_time：广告转场或口播推广开始的那句字幕时间，转换为整数秒（如 03:25 -> 205）。\n- end_time：推广结束、正片恢复的那句字幕时间（或最后一句导购/领券字幕结束后的时间），转换为整数秒，且必须大于 start_time。\n- 若存在多段广告，返回最主要/最长的一段。\n\n【输出格式】\n严格只返回一行合法 JSON，不要任何解释、不要 Markdown 代码块。has_ad 必须为布尔值 true 或 false；start_time、end_time 为整数秒。\n有广告示例：{"has_ad":true,"start_time":120,"end_time":180}\n无广告示例：{"has_ad":false,"start_time":0,"end_time":0}';
@@ -658,9 +848,18 @@
     return raw || (useDanmakuPrompt ? DEFAULT_PROMPT_DANMAKU : DEFAULT_PROMPT_SUBTITLE);
   }
 
+  function isValidHttpUrl(rawUrl) {
+    try {
+      var parsed = new URL(String(rawUrl || '').trim());
+      return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+    } catch (e) {
+      return false;
+    }
+  }
+
   function normalizeEndpoint(rawUrl, apiFormat) {
     var u = String(rawUrl || '').trim().replace(/\/+$/, '');
-    if (!u) return '';
+    if (!u || !isValidHttpUrl(u)) return '';
     if (apiFormat === 'anthropic') {
       if (/\/messages$/i.test(u)) return u;
       if (/\/v\d+(?:[a-z0-9_-]*)?$/i.test(u)) return u + '/messages';
@@ -671,9 +870,21 @@
     return u + '/v1/chat/completions';
   }
 
+  function makeCancelledError() {
+    var ce = new Error('视频已切换，中止当前分析');
+    ce.cancelled = true;
+    return ce;
+  }
+
   // ── LLM 调用 ─────────────────────────────────────────
-  async function fetchLLMOnce(endpoint, apiKey, body, timeoutMs, apiFormat) {
+  async function fetchLLMOnce(endpoint, apiKey, body, timeoutMs, apiFormat, extSignal) {
     var controller = new AbortController();
+    var abortedByExt = false;
+    var onExtAbort = function () { abortedByExt = true; controller.abort(); };
+    if (extSignal) {
+      if (extSignal.aborted) { abortedByExt = true; controller.abort(); }
+      else extSignal.addEventListener('abort', onExtAbort, { once: true });
+    }
     var timer = setTimeout(function () { controller.abort(); }, timeoutMs);
     var headers = { 'Content-Type': 'application/json' };
     if (apiFormat === 'anthropic') {
@@ -707,19 +918,25 @@
 
       var choice = d.choices && d.choices[0];
       var out = (choice && choice.message && choice.message.content) || '';
+      if (Array.isArray(out)) {
+        out = out.map(function (part) { return (part && part.text) ? part.text : ''; }).join('');
+      }
       if (choice && choice.message && Array.isArray(choice.message.reasoning_content)) {
         out = out || choice.message.reasoning_content.join('');
       }
       return { content: String(out).trim(), finishReason: choice && choice.finish_reason };
     } catch (e) {
+      if (abortedByExt) throw makeCancelledError();
       if (e.name === 'AbortError') throw new Error('请求超时（' + Math.round(timeoutMs / 1000) + 's）');
       throw e;
     } finally {
       clearTimeout(timer);
+      if (extSignal) extSignal.removeEventListener('abort', onExtAbort);
     }
   }
 
-  async function callLLM(cfg, content, title, key, mode) {
+  async function requestLLMResult(cfg, content, title, vidKey, mode, statusSuffix, runCtx) {
+    if (runCtx && runCtx.isStale()) throw makeCancelledError();
     var provider = cfg.llmProvider || 'deepseek';
     var isQwen = provider === 'qwen';
     var isDoubao = provider === 'doubao';
@@ -733,7 +950,7 @@
       model = cfg.customModel || '';
       name = '自定义(' + (apiFormat === 'anthropic' ? 'Anthropic' : 'OpenAI') + ')';
     } else if (isDoubao) {
-      endpoint = cfg.doubaoEndpoint || 'https://ark.cn-beijing.volces.com/api/v3/chat/completions';
+      endpoint = normalizeEndpoint(cfg.doubaoEndpoint || 'https://ark.cn-beijing.volces.com/api/v3/chat/completions', 'openai');
       apiKey = cfg.doubaoApiKey;
       model = cfg.doubaoModel || 'doubao-seed-2-0-pro-260215';
       name = '火山引擎';
@@ -748,19 +965,20 @@
       model = cfg.llmModel || 'deepseek-flash';
       name = 'DeepSeek';
     }
-    var autoSkip = cfg.autoSkip === true;
+    if (!endpoint) throw new Error('API Endpoint 格式无效，请以 http:// 或 https:// 开头');
     var isDanmaku = mode.indexOf('弹幕') >= 0;
     var timeoutMs = isDanmaku ? 120000 : 90000;
     var maxAttempts = 3;
+    var suffix = statusSuffix || '';
 
-    dbg('🤖 ' + name + ' (' + model + ') [' + mode + '] autoSkip=' + autoSkip + ' timeout=' + (timeoutMs / 1000) + 's');
-    showStatus('🤖 ' + name + ' 分析中...');
+    dbg('🤖 ' + name + ' (' + model + ') [' + mode + suffix + '] chars=' + content.length + ' timeout=' + (timeoutMs / 1000) + 's');
+    if (!runCtx || !runCtx.isStale()) showStatus('🤖 ' + name + ' 分析中' + suffix + '...');
 
     // 思考模式：DeepSeek / 火山引擎用 thinking.type，阿里云百炼用顶层 enable_thinking，Anthropic 用 thinking.budget_tokens
     var thinking = cfg.thinkingEnabled === true;
 
     var systemPrompt = resolveSystemPrompt(cfg);
-    var userMsg = '视频标题：《' + title + '》\n视频ID：' + key + '\n\n' + content;
+    var userMsg = '视频标题：《' + title + '》\n视频ID：' + vidKey + '\n\n' + content;
     var body;
     if (apiFormat === 'anthropic') {
       body = {
@@ -788,16 +1006,28 @@
 
     var lastErr = null;
     for (var attempt = 1; attempt <= maxAttempts; attempt++) {
+      if (runCtx && runCtx.isStale()) throw makeCancelledError();
       if (attempt > 1) {
-        showStatus('🤖 ' + name + ' 重试中 (' + attempt + '/' + maxAttempts + ')...');
+        if (!runCtx || !runCtx.isStale()) {
+          showStatus('🤖 ' + name + ' 重试中' + suffix + ' (' + attempt + '/' + maxAttempts + ')...');
+        }
         await sleep(2000 * attempt);
+        if (runCtx && runCtx.isStale()) throw makeCancelledError();
       }
       try {
-        var resp = await fetchLLMOnce(endpoint, apiKey, body, timeoutMs, apiFormat);
+        var resp = await fetchLLMOnce(endpoint, apiKey, body, timeoutMs, apiFormat, runCtx && runCtx.signal);
+        if (runCtx && runCtx.isStale()) throw makeCancelledError();
         if (resp.content) {
-          var parsed = handleResult(resp.content, name + '/' + mode, autoSkip, key);
-          if (parsed) return;
-          lastErr = new Error('返回内容无法解析为 JSON');
+          var parsed = parseLLMOutput(resp.content);
+          if (parsed) return parsed;
+          if (resp.finishReason === 'length') {
+            body.max_tokens = Math.min((body.max_tokens || 512) * 2, 8192);
+            lastErr = new Error('LLM 输出被截断且 JSON 不完整（finish_reason=length），max_tokens 已提升到 ' + body.max_tokens);
+            warn(lastErr.message + (attempt < maxAttempts ? '，准备重试' : ''));
+          } else {
+            warn('JSON解析失败: ' + String(resp.content).trim().slice(0, 500));
+            lastErr = new Error('返回内容无法解析为 JSON');
+          }
         } else if (resp.finishReason === 'length') {
           // 输出被 max_tokens 截断——重试加大上限突破截断，别用相同参数白重试
           body.max_tokens = Math.min((body.max_tokens || 512) * 2, 8192);
@@ -808,6 +1038,7 @@
           warn(lastErr.message + (attempt < maxAttempts ? '，准备重试' : ''));
         }
       } catch (e) {
+        if (e && e.cancelled) throw e;
         lastErr = e;
         warn('LLM 请求失败: ' + e.message + (attempt < maxAttempts ? '，准备重试' : ''));
         // 个别模型不支持思考开关参数，去掉再试，避免连续 400
@@ -821,21 +1052,68 @@
     throw lastErr || new Error(name + ' 分析失败');
   }
 
+  async function callLLM(cfg, content, title, vidKey, cacheKey, mode, runCtx) {
+    var autoSkip = cfg.autoSkip === true;
+    var parsed = await requestLLMResult(cfg, content, title, vidKey, mode, '', runCtx);
+    if (runCtx && runCtx.isStale()) return;
+    if (cacheKey) await saveResultCache(cacheKey, parsed);
+    if (runCtx && runCtx.isStale()) return;
+    applyParsedResult(parsed, autoSkip);
+  }
+
+  async function callLLMChunked(cfg, chunks, title, vidKey, cacheKey, mode, runCtx) {
+    var autoSkip = cfg.autoSkip === true;
+    var hits = [];
+    var okCount = 0;
+    var lastErr = null;
+    for (var i = 0; i < chunks.length; i++) {
+      if (runCtx && runCtx.isStale()) return;
+      var suffix = ' (分段 ' + (i + 1) + '/' + chunks.length + ')';
+      try {
+        var p = await requestLLMResult(cfg, chunks[i], title, vidKey, mode, suffix, runCtx);
+        okCount++;
+        if (p && p.has_ad && p.end_time > p.start_time) {
+          hits.push({ start_time: p.start_time, end_time: p.end_time });
+        }
+      } catch (e) {
+        if (e && e.cancelled) return;
+        lastErr = e;
+        warn('分段 ' + (i + 1) + '/' + chunks.length + ' 分析失败: ' + e.message);
+      }
+    }
+    if (runCtx && runCtx.isStale()) return;
+    if (okCount === 0) throw lastErr || new Error('所有分段分析均失败');
+    var finalResult = mergeAdSegments(hits) || { has_ad: false, start_time: 0, end_time: 0 };
+    if (cacheKey) {
+      if (okCount === chunks.length) {
+        await saveResultCache(cacheKey, finalResult);
+      } else {
+        warn('仅 ' + okCount + '/' + chunks.length + ' 段分析成功，本次结果不写入长期缓存');
+      }
+    }
+    if (runCtx && runCtx.isStale()) return;
+    applyParsedResult(finalResult, autoSkip);
+  }
+
   // ── 主工作流 ──────────────────────────────────────────
-  async function run(vid, aid, cid, duration, title) {
-    var cfg = await new Promise(function (resolve) {
-      chrome.storage.sync.get([
-        'workflowEnabled', 'autoSkip', 'danmakuFallback', 'thinkingEnabled', 'llmProvider', 'llmApiKey', 'llmModel',
-        'qwenApiKey', 'qwenTextModel', 'doubaoApiKey', 'doubaoModel', 'doubaoEndpoint',
-        'customApiFormat', 'customEndpoint', 'customApiKey', 'customModel',
-        'llmPromptSubtitle', 'llmPromptDanmaku', 'danmakuSampleSize'
-      ], resolve);
-    });
+  async function run(vid, cacheKey, aid, cid, duration, title, runCtx) {
+    var cfg = await loadSyncConfig([
+      'workflowEnabled', 'autoSkip', 'danmakuFallback', 'thinkingEnabled', 'llmProvider', 'llmApiKey', 'llmModel',
+      'qwenApiKey', 'qwenTextModel', 'doubaoApiKey', 'doubaoModel', 'doubaoEndpoint',
+      'customApiFormat', 'customEndpoint', 'customApiKey', 'customModel',
+      'llmPromptSubtitle', 'llmPromptDanmaku', 'danmakuSampleSize'
+    ]);
+    if (runCtx && runCtx.isStale()) return;
 
     if (!cfg.workflowEnabled) { dbg('工作流未启用'); return; }
     if (cfg.llmProvider === 'custom') {
       if (!cfg.customEndpoint || !cfg.customModel) { warn('请在设置页填写自定义接口的 Endpoint 和模型名'); return; }
+      if (!isValidHttpUrl(cfg.customEndpoint)) { warn('自定义 API Endpoint 必须以 http:// 或 https:// 开头'); return; }
     } else {
+      if (cfg.llmProvider === 'doubao' && cfg.doubaoEndpoint && !isValidHttpUrl(cfg.doubaoEndpoint)) {
+        warn('火山引擎 API Endpoint 必须以 http:// 或 https:// 开头');
+        return;
+      }
       var apiKey = cfg.llmProvider === 'qwen' ? cfg.qwenApiKey : (cfg.llmProvider === 'doubao' ? cfg.doubaoApiKey : cfg.llmApiKey);
       if (!apiKey) { warn('请在设置页填写 API Key'); return; }
     }
@@ -844,18 +1122,25 @@
 
     // Step 1: 字幕
     showStatus('🔍 查找字幕...');
-    var subText = null, subSource = '';
+    var subBundle = null;
     try {
-      var bundle = await loadSubtitleBundle(aid, cid, null);
-      subText = bundle.timed;
-      subSource = bundle.source;
-      dbg('字幕 ' + subSource + '，共 ' + bundle.count + ' 条');
+      subBundle = await loadSubtitleBundle(aid, cid, null);
+      dbg('字幕 ' + subBundle.source + '，共 ' + subBundle.count + ' 条，' + subBundle.timed.length + ' 字');
     } catch (e) {
       dbg('字幕不可用: ' + e.message);
     }
+    if (runCtx && runCtx.isStale()) return;
 
-    if (subText) {
-      await callLLM(cfg, subText, title, vid.key, '字幕/' + subSource);
+    if (subBundle && subBundle.timed) {
+      var subText = subBundle.timed;
+      var subMode = '字幕/' + subBundle.source;
+      if (subText.length <= SUB_CHUNK_THRESHOLD) {
+        await callLLM(cfg, subText, title, vid.key, cacheKey, subMode, runCtx);
+      } else {
+        var chunks = splitTimedLines(subText, SUB_CHUNK_SIZE, SUB_CHUNK_OVERLAP_SEC);
+        dbg('超长字幕分段检测：' + subText.length + ' 字，共 ' + chunks.length + ' 段');
+        await callLLMChunked(cfg, chunks, title, vid.key, cacheKey, subMode + '/分段', runCtx);
+      }
       return;
     }
 
@@ -863,64 +1148,93 @@
     if (cfg.danmakuFallback) {
       showStatus('📥 获取弹幕...');
       var items = await getDanmaku(cid);
+      if (runCtx && runCtx.isStale()) return;
       if (!items.length) { warn('无弹幕'); hideStatus(); return; }
 
       var danText = danmakuToText(items, duration, sampleSize);
       if (!danText) { warn('弹幕格式化失败'); hideStatus(); return; }
       dbg('弹幕 ' + items.length + ' 条，sampleSize=' + sampleSize);
 
-      await callLLM(cfg, danText, title, vid.key, '弹幕');
+      await callLLM(cfg, danText, title, vid.key, cacheKey, '弹幕', runCtx);
     } else {
       log('无字幕，且未开启弹幕兜底模式，跳过');
       showStatus('无字幕，且未开启弹幕兜底模式，跳过');
-      setTimeout(hideStatus, 4000);
+      setTimeout(function () { if (!runCtx || !runCtx.isStale()) hideStatus(); }, 4000);
     }
   }
 
-  // ── 主入口 ────────────────────────────────────────────
+  // ── 主入口与运行态隔离 ────────────────────────────────
+  var activeRunId = 0;
+  var activeAbort = null;
+  var activeVideoKey = null;
+
+  function cancelActiveRun() {
+    activeRunId++;
+    if (activeAbort) {
+      try { activeAbort.abort(); } catch (e) {}
+      activeAbort = null;
+    }
+  }
+
   async function main(trigger) {
     var vid = getVid();
     if (!vid) return;
+    var cacheKey = vid.key + '_p' + getPageIndex();
+
+    if (inflight[cacheKey] && activeVideoKey === cacheKey) {
+      dbg(cacheKey + ' 本页分析进行中，跳过重复请求');
+      return;
+    }
+
+    cancelActiveRun();
+    var runId = activeRunId;
+    var controller = new AbortController();
+    activeAbort = controller;
+    activeVideoKey = cacheKey;
+    var runCtx = {
+      signal: controller.signal,
+      isStale: function () { return runId !== activeRunId; }
+    };
 
     try {
-      var cfg = await new Promise(function (resolve) {
-        chrome.storage.sync.get(['workflowEnabled', 'autoSkip'], resolve);
-      });
+      var cfg = await loadSyncConfig(['workflowEnabled', 'autoSkip']);
+      if (runCtx.isStale()) return;
       if (!cfg.workflowEnabled) { dbg('工作流未启用'); return; }
 
       var autoSkip = cfg.autoSkip === true;
-      var cache = getCache(vid.key);
+      var cache = await getCache(cacheKey);
+      if (runCtx.isStale()) return;
 
       if (isFreshCache(cache) && cache.result) {
-        var alreadyApplied = shouldSkipDuplicateCacheApply(cache);
+        var alreadyApplied = shouldSkipDuplicateCacheApply(cacheKey);
         if (!alreadyApplied) {
-          markCacheApplied(vid.key);
-          var ageSec = Math.round((Date.now() - cache.ts) / 1000);
-          dbg(vid.key + ' 5min 内已分析，沿用 session 缓存（' + ageSec + 's 前）');
+          markCacheApplied(cacheKey);
+          var ageMin = Math.round((Date.now() - cache.ts) / 60000);
+          dbg(cacheKey + ' 3天内已分析，沿用本地缓存（' + ageMin + ' 分钟前）');
         }
         stopMonitor();
         applyParsedResult(cache.result, autoSkip, alreadyApplied);
         return;
       }
 
-      if (inflight[vid.key]) {
-        dbg(vid.key + ' 本页分析进行中，跳过重复请求');
-        return;
-      }
-
-      inflight[vid.key] = true;
+      inflight[cacheKey] = runId;
       stopMonitor();
 
       var info = await getInfo(vid);
-      var page = info.pages[getPageIndex() - 1] || info.pages[0];
-      dbg('《' + info.title + '》 时长 ' + fmtT(info.duration || 0));
-      await run(vid, info.aid, page.cid, info.duration, info.title);
+      if (runCtx.isStale()) return;
+      var page = resolvePageInfo(info);
+      dbg('《' + info.title + '》 时长 ' + fmtT(page.duration));
+      await run(vid, cacheKey, info.aid, page.cid, page.duration, info.title, runCtx);
     } catch (e) {
-      clearCache(vid.key);
+      if ((e && e.cancelled) || runCtx.isStale()) {
+        dbg('已中止过期分析: ' + cacheKey);
+        return;
+      }
       error('视频处理失败: ' + e.message);
       hideStatus();
     } finally {
-      delete inflight[vid.key];
+      if (inflight[cacheKey] === runId) delete inflight[cacheKey];
+      if (activeAbort === controller) activeAbort = null;
     }
   }
 
@@ -932,7 +1246,8 @@
   });
 
   // ── SPA 路由 ──────────────────────────────────────────
-  var lastUrl = location.href;
+  var lastHref = location.href;
+  var lastVideoKey = getCurrentCacheKey();
   var mainTimer = null;
   function scheduleMain(reason) {
     clearTimeout(mainTimer);
@@ -940,9 +1255,16 @@
   }
 
   new MutationObserver(function () {
-    if (location.href !== lastUrl) {
-      lastUrl = location.href;
-      if (/\/video\//.test(location.href)) {
+    if (location.href === lastHref) return;
+    lastHref = location.href;
+    var curKey = getCurrentCacheKey();
+    if (curKey !== lastVideoKey) {
+      lastVideoKey = curKey;
+      clearTimeout(mainTimer);
+      cancelActiveRun();
+      stopMonitor();
+      hideStatus();
+      if (curKey) {
         scheduleMain('路由变化');
       }
     }
@@ -950,6 +1272,7 @@
 
   // 清理：页面离开时停止监控
   window.addEventListener('beforeunload', function () {
+    cancelActiveRun();
     stopMonitor();
   });
 

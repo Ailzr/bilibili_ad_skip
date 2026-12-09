@@ -20,6 +20,8 @@ function escapeHtml(s) {
 
 // ── 工作流状态 ─────────────────────────────────────────
 chrome.storage.sync.get(['workflowEnabled'], function (data) {
+  if (chrome.runtime && chrome.runtime.lastError) return;
+  data = data || {};
   var el = $('workflowStatus');
   if (!el) return;
   if (data.workflowEnabled) {
@@ -61,7 +63,7 @@ async function extract(lan) {
 
   try {
     var tab = await getActiveTab();
-    if (!tab || !/bilibili\.com\/video\//.test(tab.url || '')) {
+    if (!tab || !/^https?:\/\/(?:www\.|m\.)?bilibili\.com\/video\//.test(tab.url || '')) {
       throw new Error('请先打开一个 B 站视频页面');
     }
 

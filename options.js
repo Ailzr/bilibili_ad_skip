@@ -85,9 +85,18 @@ function setCustomFormat(fmt) {
   }
 }
 
+function isValidHttpUrl(rawUrl) {
+  try {
+    var parsed = new URL(String(rawUrl || '').trim());
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch (e) {
+    return false;
+  }
+}
+
 function normalizeEndpoint(rawUrl, apiFormat) {
   var u = String(rawUrl || '').trim().replace(/\/+$/, '');
-  if (!u) return '';
+  if (!u || !isValidHttpUrl(u)) return '';
   if (apiFormat === 'anthropic') {
     if (/\/messages$/i.test(u)) return u;
     if (/\/v\d+(?:[a-z0-9_-]*)?$/i.test(u)) return u + '/messages';
@@ -96,6 +105,20 @@ function normalizeEndpoint(rawUrl, apiFormat) {
   if (/\/chat\/completions$/i.test(u)) return u;
   if (/\/v\d+(?:[a-z0-9_-]*)?$/i.test(u)) return u + '/chat/completions';
   return u + '/v1/chat/completions';
+}
+
+async function fetchWithTimeout(url, opts, timeoutMs) {
+  var controller = new AbortController();
+  var timer = setTimeout(function () { controller.abort(); }, timeoutMs);
+  var reqOpts = Object.assign({}, opts || {}, { signal: controller.signal });
+  try {
+    return await fetch(url, reqOpts);
+  } catch (e) {
+    if (e && e.name === 'AbortError') throw new Error('请求超时（' + Math.round(timeoutMs / 1000) + 's）');
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 // ── 模型列表（从各家 /models 拉取）─────────────────────
@@ -161,14 +184,14 @@ function modelsUrl(p) {
   if (p === 'qwen')     return 'https://dashscope.aliyuncs.com/compatible-mode/v1/models';
   if (p === 'custom') {
     var cep = val('customEndpoint').replace(/\/+$/, '');
-    if (!cep) return '';
-    var fmt = val('customApiFormat') || 'openai';
+    if (!cep || !isValidHttpUrl(cep)) return '';
     var base = cep.replace(/\/(?:chat\/completions|messages)$/i, '').replace(/\/+$/, '');
     if (/\/v\d+(?:[a-z0-9_-]*)?$/i.test(base)) return base + '/models';
-    return base + (fmt === 'anthropic' ? '/v1/models' : '/v1/models');
+    return base + '/v1/models';
   }
-  var ep = val('doubaoEndpoint') || DEFAULTS.doubaoEndpoint;
-  return ep.replace(/\/chat\/completions\/?$/i, '').replace(/\/+$/, '') + '/models';
+  var ep = (val('doubaoEndpoint') || DEFAULTS.doubaoEndpoint).replace(/\/+$/, '');
+  if (!isValidHttpUrl(ep)) return '';
+  return ep.replace(/\/chat\/completions$/i, '').replace(/\/+$/, '') + '/models';
 }
 
 // 只要对话类模型：方舟返回 domain 字段，百炼/DeepSeek 靠名称过滤
@@ -327,7 +350,10 @@ async function fetchModels(p) {
   if (p !== 'custom' && !key) throw new Error('请先填写 API Key');
 
   var url = modelsUrl(p);
-  if (!url) throw new Error('请先填写 API Endpoint');
+  if (!url) {
+    if (p === 'custom' && !val('customEndpoint')) throw new Error('请先填写 API Endpoint');
+    throw new Error('API Endpoint 必须以 http:// 或 https:// 开头');
+  }
 
   var headers = {};
   if (p === 'custom' && val('customApiFormat') === 'anthropic') {
@@ -340,8 +366,9 @@ async function fetchModels(p) {
 
   var r;
   try {
-    r = await fetch(url, { headers: headers });
+    r = await fetchWithTimeout(url, { headers: headers }, 15000);
   } catch (e) {
+    if (/请求超时/.test(e.message)) throw e;
     throw new Error('无法访问 ' + url + '，自定义 Endpoint 请手动填写模型名');
   }
 
@@ -373,11 +400,14 @@ var _modelCacheTimer = null;
 
 function saveModelCache(p, items) {
   chrome.storage.local.get(['modelCache'], function (res) {
-    if (!_modelCacheBuf) _modelCacheBuf = res.modelCache || {};
+    if (chrome.runtime && chrome.runtime.lastError) return;
+    if (!_modelCacheBuf) _modelCacheBuf = (res && res.modelCache) || {};
     _modelCacheBuf[p] = { ts: Date.now(), items: items };
     clearTimeout(_modelCacheTimer);
     _modelCacheTimer = setTimeout(function () {
-      chrome.storage.local.set({ modelCache: _modelCacheBuf });
+      chrome.storage.local.set({ modelCache: _modelCacheBuf }, function () {
+        if (chrome.runtime && chrome.runtime.lastError) { /* ignore quota errors */ }
+      });
     }, 60);
   });
 }
@@ -414,7 +444,7 @@ async function refreshModels(p, silent) {
 
 function initModelLists() {
   chrome.storage.local.get(['modelCache'], function (res) {
-    var cache = res.modelCache || {};
+    var cache = (!chrome.runtime.lastError && res && res.modelCache) || {};
 
     Object.keys(PROVIDERS).forEach(function (p) {
       var hit = cache[p];
@@ -471,6 +501,7 @@ function syncPromptUI(isDanmaku, saveCurrentFirst) {
 // ── 读取配置 ───────────────────────────────────────────
 function loadConfig() {
   chrome.storage.sync.get(Object.keys(DEFAULTS), function (data) {
+    data = (!chrome.runtime.lastError && data) || {};
     var get = function (k) { return (data[k] !== undefined && data[k] !== null) ? data[k] : DEFAULTS[k]; };
 
     var elEnabled  = document.getElementById('workflowEnabled');
@@ -517,6 +548,17 @@ function loadConfig() {
 
 // ── 保存 ──────────────────────────────────────────────
 function saveConfig() {
+  var provider = document.getElementById('llmProvider').value;
+  var customEp = val('customEndpoint');
+  var doubaoEpRaw = document.getElementById('doubaoEndpoint').value.trim();
+  if (customEp && !isValidHttpUrl(customEp)) {
+    toast('自定义 API Endpoint 必须以 http:// 或 https:// 开头', 'error');
+    return;
+  }
+  if (doubaoEpRaw && !isValidHttpUrl(doubaoEpRaw)) {
+    toast('火山引擎 API Endpoint 必须以 http:// 或 https:// 开头', 'error');
+    return;
+  }
   var sampleEl = document.getElementById('danmakuSampleSize');
   var elPrompt = document.getElementById('llmPrompt');
   if (elPrompt) promptDrafts[currentPromptMode] = elPrompt.value;
@@ -525,16 +567,16 @@ function saveConfig() {
     autoSkip:          document.getElementById('autoSkip').checked,
     danmakuFallback:   document.getElementById('danmakuFallback').checked,
     thinkingEnabled:   document.getElementById('thinkingEnabled').checked,
-    llmProvider:       document.getElementById('llmProvider').value,
+    llmProvider:       provider,
     llmApiKey:         document.getElementById('llmApiKey').value.trim(),
     llmModel:          val('modelDeepseek') || DEFAULTS.llmModel,
     qwenApiKey:        document.getElementById('qwenApiKey').value.trim(),
     qwenTextModel:     val('modelQwen') || DEFAULTS.qwenTextModel,
     doubaoApiKey:      document.getElementById('doubaoApiKey').value.trim(),
     doubaoModel:       val('modelDoubao') || DEFAULTS.doubaoModel,
-    doubaoEndpoint:    document.getElementById('doubaoEndpoint').value.trim() || DEFAULTS.doubaoEndpoint,
+    doubaoEndpoint:    doubaoEpRaw || DEFAULTS.doubaoEndpoint,
     customApiFormat:   val('customApiFormat') === 'anthropic' ? 'anthropic' : 'openai',
-    customEndpoint:    val('customEndpoint'),
+    customEndpoint:    customEp,
     customApiKey:      val('customApiKey'),
     customModel:       val('modelCustom'),
     llmPromptSubtitle: String(promptDrafts.subtitle || '').trim() || DEFAULT_PROMPT_SUBTITLE,
@@ -591,7 +633,13 @@ function resetConfig() {
     resetHint(p);
   });
   setSampleSize(DEFAULTS.danmakuSampleSize);
-  chrome.storage.sync.set(DEFAULTS, function () { toast('已恢复默认', 'info'); });
+  chrome.storage.sync.set(DEFAULTS, function () {
+    if (chrome.runtime && chrome.runtime.lastError) {
+      toast('❌ 重置失败: ' + chrome.runtime.lastError.message, 'error');
+    } else {
+      toast('已恢复默认', 'info');
+    }
+  });
 }
 
 // ── 连通性测试 ────────────────────────────────────────
@@ -608,7 +656,7 @@ async function runTest() {
     model = val('modelQwen') || DEFAULTS.qwenTextModel;
   } else if (provider === 'doubao') {
     apiKey = document.getElementById('doubaoApiKey').value.trim();
-    endpoint = document.getElementById('doubaoEndpoint').value.trim() || 'https://ark.cn-beijing.volces.com/api/v3/chat/completions';
+    endpoint = normalizeEndpoint(document.getElementById('doubaoEndpoint').value.trim() || 'https://ark.cn-beijing.volces.com/api/v3/chat/completions', 'openai');
     model = val('modelDoubao') || DEFAULTS.doubaoModel;
   } else {
     apiFormat = val('customApiFormat') === 'anthropic' ? 'anthropic' : 'openai';
@@ -621,11 +669,15 @@ async function runTest() {
   var btn      = document.getElementById('testBtn');
 
   if (provider === 'custom') {
-    if (!endpoint) { toast('请先填写 API Endpoint', 'error'); return; }
+    if (!val('customEndpoint')) { toast('请先填写 API Endpoint', 'error'); return; }
+    if (!endpoint) { toast('API Endpoint 必须以 http:// 或 https:// 开头', 'error'); return; }
     if (!model)    { toast('请先填写模型名', 'error'); return; }
-  } else if (!apiKey) {
-    toast('请先填写 API Key', 'error');
-    return;
+  } else {
+    if (provider === 'doubao' && !endpoint) { toast('火山引擎 API Endpoint 必须以 http:// 或 https:// 开头', 'error'); return; }
+    if (!apiKey) {
+      toast('请先填写 API Key', 'error');
+      return;
+    }
   }
 
   btn.textContent = '测试中...';
@@ -659,11 +711,11 @@ async function runTest() {
   }
 
   try {
-    var res = await fetch(endpoint, {
+    var res = await fetchWithTimeout(endpoint, {
       method: 'POST',
       headers: headers,
       body: JSON.stringify(payload)
-    });
+    }, 30000);
     var rawText = await res.text();
     var data;
     try { data = JSON.parse(rawText); } catch (e) {

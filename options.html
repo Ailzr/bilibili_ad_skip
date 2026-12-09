@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <title>B站跳广告 · 设置</title>
+  <link rel="icon" type="image/png" href="icons/icon48.png">
   <style>
     *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
     :root{
@@ -13,7 +14,8 @@
     body{font-family:'PingFang SC','Microsoft YaHei',sans-serif;background:var(--bg);color:var(--tx);min-height:100vh;padding:36px 20px}
     .page{max-width:700px;margin:0 auto}
     .hd{display:flex;align-items:center;gap:14px;margin-bottom:32px}
-    .logo{width:48px;height:48px;background:linear-gradient(135deg,var(--ac),var(--ac2));border-radius:14px;display:flex;align-items:center;justify-content:center;font-size:24px;box-shadow:0 4px 16px rgba(0,161,214,.35)}
+    .logo{width:48px;height:48px;border-radius:14px;overflow:hidden;flex-shrink:0;box-shadow:0 4px 16px rgba(0,161,214,.35)}
+    .logo img{width:100%;height:100%;display:block}
     .hd h1{font-size:20px;font-weight:600}
     .hd p{font-size:13px;color:var(--mu);margin-top:3px}
     .card{background:var(--sur);border:1px solid var(--bdr);border-radius:12px;padding:24px;margin-bottom:18px}
@@ -92,7 +94,7 @@
 <div class="page">
 
   <div class="hd">
-    <div class="logo">⏭</div>
+    <div class="logo"><img src="icons/icon128.png" alt="B站跳广告"></div>
     <div>
       <h1>B站跳广告 · 设置</h1>
       <p>配置 LLM 工作流，自动检测并跳过视频广告</p>
