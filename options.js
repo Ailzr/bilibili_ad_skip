@@ -1,11 +1,19 @@
 // options.js v10.0 — 模型列表由各家 /models 动态获取
 var _tt = null;
 
-var DEFAULT_PROMPT = '你是一个B站视频广告检测助手。我会给你发送视频标题和弹幕时间轴（或字幕）数据，请判断视频中是否存在UP主口播的商业广告/恰饭/赞助推广片段（非B站贴片广告）。\n\n【弹幕数据说明】\n- 格式：[时间] (弹幕数) 弹幕内容\n- ⭐空降 标记：如"空降5:35"表示观众在跳过广告后从该时间点继续看，是广告起始点的强信号\n- ⭐感谢 标记：如"谢谢xxx""感谢赞助"等，通常出现在广告结束后正片恢复时，是广告结束点的信号\n- 末尾的【空降弹幕汇总】列出了所有空降弹幕及其指向的时间点，请重点参考\n\n【判断要点】\n请结合视频标题理解视频内容，区分视频正文和广告段落，不要把视频内容本身的讨论误判为广告。重点判断"妙界"，"转转"这种比较常见的广告。\n\n只返回一行合法 JSON，不要其他文字、不要 Markdown。has_ad 只能是布尔值 true 或 false；start_time、end_time 为整数秒。\n示例（有广告）：{"has_ad":true,"start_time":120,"end_time":180}\n示例（无广告）：{"has_ad":false,"start_time":0,"end_time":0}';
+var DEFAULT_PROMPT_SUBTITLE = '你是B站视频商单广告检测助手。我会提供视频标题和带时间轴的字幕（每行格式为 [mm:ss] 内容 或 [hh:mm:ss] 内容），请判断视频中是否存在UP主口播的商业广告/恰饭/赞助推广片段。\n\n【识别标准】\n1. 属于广告：UP主在正片中插入或片头/片尾口播的第三方商业推广，常见特征包括：生硬或丝滑转场引入产品、集中介绍卖点/参数/价格优惠、引导点击评论区置顶链接/小黄车/领券/下单/搜口令等（如转转、妙界、拼多多、各类数码/按摩仪/零食/游戏/APP推广等，不限于此）。\n2. 不属于广告：结合视频标题判断，若视频主题本身就是评测/介绍/讨论某产品或品牌，其正文内容不算广告；仅顺口提及品牌、无导购意图的片段不算广告；单纯的“一键三连/点赞关注/充电”等互动不算广告。\n3. 拿不准时宁可判定无广告，避免误跳正片。\n\n【时间范围确定】\n- start_time：广告转场或口播推广开始的那句字幕时间，转换为整数秒（如 03:25 -> 205）。\n- end_time：推广结束、正片恢复的那句字幕时间（或最后一句导购/领券字幕结束后的时间），转换为整数秒，且必须大于 start_time。\n- 若存在多段广告，返回最主要/最长的一段。\n\n【输出格式】\n严格只返回一行合法 JSON，不要任何解释、不要 Markdown 代码块。has_ad 必须为布尔值 true 或 false；start_time、end_time 为整数秒。\n有广告示例：{"has_ad":true,"start_time":120,"end_time":180}\n无广告示例：{"has_ad":false,"start_time":0,"end_time":0}';
+
+var DEFAULT_PROMPT_DANMAKU = '你是B站视频商单广告检测助手。我会提供视频标题，以及带时间轴的字幕（格式 [mm:ss] 内容）或无字幕时的弹幕时间轴数据，请判断视频中是否存在UP主口播的商业广告/恰饭/赞助推广片段。\n\n【识别标准】\n1. 属于广告：UP主在正片中插入或片头/片尾口播的第三方商业推广，常见特征包括：转场引入产品、集中介绍卖点/参数/优惠、引导点击评论区置顶链接/小黄车/领券/下单/搜口令等（如转转、妙界、拼多多、各类数码/按摩仪/零食/游戏/APP推广等，不限于此）。\n2. 不属于广告：结合视频标题判断，若视频主题本身就是评测/介绍/讨论某产品或品牌，其正文内容不算广告；仅顺口提及品牌、无导购意图的不算广告；单纯的“一键三连/点赞关注/充电”等互动不算广告。\n3. 拿不准时宁可判定无广告，避免误跳正片。\n\n【字幕定位规则】（输入为字幕时）\n- start_time：广告转场或口播推广开始的那句字幕时间（整数秒，如 03:25 -> 205）。\n- end_time：推广结束、正片恢复的那句字幕时间（整数秒，且大于 start_time）。\n\n【弹幕数据说明与定位规则】（输入为弹幕时间轴时）\n- 格式：[时间] (弹幕数) 弹幕内容，末尾可能附带【空降弹幕汇总】。\n- ⭐空降 标记（强信号）：发出空降弹幕的时间点通常是广告起始点（start_time）；弹幕中指向的目标时间（如“空降5:35”中的 5:35）通常是广告结束点（end_time）。请结合【空降弹幕汇总】取多数观众共识，忽略个别玩梗或明显异常的空降。\n- ⭐感谢 标记（辅助信号）：如“谢谢xxx”“感谢赞助/指路”等，常出现在正片恢复处，可用于佐证 end_time。\n- 结合周围普通弹幕（如“恰饭”“转转”“妙界”“丝滑”“猝不及防”等）交叉验证，排除非广告片段的空降（如跳过片头/高能预警）。\n\n【输出格式】\n若存在多段广告，返回最主要/最长的一段。严格只返回一行合法 JSON，不要任何解释、不要 Markdown 代码块。has_ad 必须为布尔值 true 或 false；start_time、end_time 为整数秒。\n有广告示例：{"has_ad":true,"start_time":120,"end_time":180}\n无广告示例：{"has_ad":false,"start_time":0,"end_time":0}';
+
+var promptDrafts = {
+  subtitle: DEFAULT_PROMPT_SUBTITLE,
+  danmaku:  DEFAULT_PROMPT_DANMAKU
+};
+var currentPromptMode = 'subtitle';
 
 var DEFAULTS = {
   workflowEnabled:   false,
-  autoSkip:          true,
+  autoSkip:          false,
   danmakuFallback:   false,
   thinkingEnabled:   false,
   llmProvider:       'deepseek',
@@ -16,7 +24,12 @@ var DEFAULTS = {
   doubaoApiKey:      '',
   doubaoModel:       'doubao-seed-2-0-pro-260215',
   doubaoEndpoint:    'https://ark.cn-beijing.volces.com/api/v3/chat/completions',
-  llmPrompt:         DEFAULT_PROMPT,
+  customApiFormat:   'openai',
+  customEndpoint:    '',
+  customApiKey:      '',
+  customModel:       '',
+  llmPromptSubtitle: DEFAULT_PROMPT_SUBTITLE,
+  llmPromptDanmaku:  DEFAULT_PROMPT_DANMAKU,
   danmakuSampleSize: 3
 };
 
@@ -41,9 +54,48 @@ function setProvider(p) {
   var ds = document.getElementById('sec-deepseek');
   var qw = document.getElementById('sec-qwen');
   var db = document.getElementById('sec-doubao');
+  var cu = document.getElementById('sec-custom');
   if (ds) ds.style.display = p === 'deepseek' ? 'block' : 'none';
   if (qw) qw.style.display = p === 'qwen' ? 'block' : 'none';
   if (db) db.style.display = p === 'doubao' ? 'block' : 'none';
+  if (cu) cu.style.display = p === 'custom' ? 'block' : 'none';
+}
+
+function setCustomFormat(fmt) {
+  fmt = fmt === 'anthropic' ? 'anthropic' : 'openai';
+  var hidden = document.getElementById('customApiFormat');
+  if (hidden) hidden.value = fmt;
+  document.querySelectorAll('.ftab').forEach(function (t) {
+    t.classList.toggle('active', t.dataset.fmt === fmt);
+  });
+  var ep = document.getElementById('customEndpoint');
+  var fHint = document.getElementById('customFormatHint');
+  var eHint = document.getElementById('customEndpointHint');
+  var mInput = document.getElementById('modelCustom');
+  if (fmt === 'anthropic') {
+    if (ep) ep.placeholder = 'https://api.anthropic.com';
+    if (mInput) mInput.placeholder = 'claude-sonnet-4-20250514';
+    if (fHint) fHint.innerHTML = '使用 Anthropic Messages 格式（<code>x-api-key</code> + <code>anthropic-version</code> + <code>/v1/messages</code>）';
+    if (eHint) eHint.innerHTML = '填写 Base URL（如 <code>https://api.anthropic.com</code>）或完整地址（<code>.../v1/messages</code>），会自动补全路径';
+  } else {
+    if (ep) ep.placeholder = 'https://api.openai.com/v1';
+    if (mInput) mInput.placeholder = 'gpt-4o-mini';
+    if (fHint) fHint.innerHTML = '使用 OpenAI 兼容格式（<code>Authorization: Bearer</code> + <code>/chat/completions</code>）';
+    if (eHint) eHint.innerHTML = '填写 Base URL（如 <code>https://api.openai.com/v1</code>）或完整地址（<code>.../chat/completions</code>），会自动补全路径';
+  }
+}
+
+function normalizeEndpoint(rawUrl, apiFormat) {
+  var u = String(rawUrl || '').trim().replace(/\/+$/, '');
+  if (!u) return '';
+  if (apiFormat === 'anthropic') {
+    if (/\/messages$/i.test(u)) return u;
+    if (/\/v\d+(?:[a-z0-9_-]*)?$/i.test(u)) return u + '/messages';
+    return u + '/v1/messages';
+  }
+  if (/\/chat\/completions$/i.test(u)) return u;
+  if (/\/v\d+(?:[a-z0-9_-]*)?$/i.test(u)) return u + '/chat/completions';
+  return u + '/v1/chat/completions';
 }
 
 // ── 模型列表（从各家 /models 拉取）─────────────────────
@@ -59,7 +111,7 @@ var PROVIDERS = {
     baseHint: '点输入框右侧箭头选择，也可手动填写。当前官方模型：deepseek-flash（V4.1-Flash）、deepseek-v4-pro'
   },
   qwen: {
-    label:    '通义千问',
+    label:    '阿里云百炼',
     keyId:    'qwenApiKey',
     inputId:  'modelQwen',
     menuId:   'menuQwen',
@@ -69,7 +121,7 @@ var PROVIDERS = {
     baseHint: '点输入框右侧箭头选择，也可手动填写；列表由百炼 OpenAI 兼容接口的 /models 返回'
   },
   doubao: {
-    label:    '豆包',
+    label:    '火山引擎',
     keyId:    'doubaoApiKey',
     inputId:  'modelDoubao',
     menuId:   'menuDoubao',
@@ -77,6 +129,16 @@ var PROVIDERS = {
     btnId:    'refreshDoubao',
     fallback: ['doubao-seed-2-0-pro-260215', 'doubao-seed-2-0-lite'],
     baseHint: '点输入框右侧箭头选择，也可手动填写；列表由方舟 /models 按账号可见模型返回'
+  },
+  custom: {
+    label:    '自定义接口',
+    keyId:    'customApiKey',
+    inputId:  'modelCustom',
+    menuId:   'menuCustom',
+    hintId:   'hintCustom',
+    btnId:    'refreshCustom',
+    fallback: [],
+    baseHint: '可直接手动填写模型名，也可点右侧 ↻ 尝试从 /models 拉取列表'
   }
 };
 
@@ -97,6 +159,14 @@ function esc(s) {
 function modelsUrl(p) {
   if (p === 'deepseek') return 'https://api.deepseek.com/models';
   if (p === 'qwen')     return 'https://dashscope.aliyuncs.com/compatible-mode/v1/models';
+  if (p === 'custom') {
+    var cep = val('customEndpoint').replace(/\/+$/, '');
+    if (!cep) return '';
+    var fmt = val('customApiFormat') || 'openai';
+    var base = cep.replace(/\/(?:chat\/completions|messages)$/i, '').replace(/\/+$/, '');
+    if (/\/v\d+(?:[a-z0-9_-]*)?$/i.test(base)) return base + '/models';
+    return base + (fmt === 'anthropic' ? '/v1/models' : '/v1/models');
+  }
   var ep = val('doubaoEndpoint') || DEFAULTS.doubaoEndpoint;
   return ep.replace(/\/chat\/completions\/?$/i, '').replace(/\/+$/, '') + '/models';
 }
@@ -254,12 +324,23 @@ function resetHint(p) {
 async function fetchModels(p) {
   var cfg = PROVIDERS[p];
   var key = val(cfg.keyId);
-  if (!key) throw new Error('请先填写 API Key');
+  if (p !== 'custom' && !key) throw new Error('请先填写 API Key');
 
   var url = modelsUrl(p);
+  if (!url) throw new Error('请先填写 API Endpoint');
+
+  var headers = {};
+  if (p === 'custom' && val('customApiFormat') === 'anthropic') {
+    if (key) headers['x-api-key'] = key;
+    headers['anthropic-version'] = '2023-06-01';
+    headers['anthropic-dangerous-direct-browser-access'] = 'true';
+  } else if (key) {
+    headers['Authorization'] = 'Bearer ' + key;
+  }
+
   var r;
   try {
-    r = await fetch(url, { headers: { Authorization: 'Bearer ' + key } });
+    r = await fetch(url, { headers: headers });
   } catch (e) {
     throw new Error('无法访问 ' + url + '，自定义 Endpoint 请手动填写模型名');
   }
@@ -276,7 +357,7 @@ async function fetchModels(p) {
   arr.forEach(function (m) {
     var id = String(m.id || m.model || m.name || '').trim();
     if (!id || seen[id]) return;
-    var meta = { id: id, name: m.name || '', domain: m.domain || '' };
+    var meta = { id: id, name: m.display_name || m.name || '', domain: m.domain || '' };
     if (!isChatModel(meta)) return;
     seen[id] = true;
     items.push(meta);
@@ -341,9 +422,13 @@ function initModelLists() {
       setModelItems(p, items);
     });
 
-    // 有 key 且缓存过期时静默刷新一次
+    // 有 key 且缓存过期时静默刷新一次（自定义接口需已填 Endpoint）
     Object.keys(PROVIDERS).forEach(function (p) {
-      if (!val(PROVIDERS[p].keyId)) return;
+      if (p === 'custom') {
+        if (!val('customEndpoint')) return;
+      } else if (!val(PROVIDERS[p].keyId)) {
+        return;
+      }
       var hit = cache[p];
       var fresh = hit && hit.ts && (Date.now() - hit.ts < MODEL_CACHE_TTL);
       if (!fresh) refreshModels(p, true);
@@ -360,6 +445,29 @@ function setSampleSize(val) {
   if (display) display.textContent = val;
 }
 
+// ── Prompt 两版切换 ────────────────────────────────────
+function resolvePrompt(raw, fallback) {
+  var s = String(raw || '').trim();
+  return s || fallback;
+}
+
+function syncPromptUI(isDanmaku, saveCurrentFirst) {
+  var elPrompt = document.getElementById('llmPrompt');
+  var elTag    = document.getElementById('promptModeTag');
+  var elHint   = document.getElementById('promptHint');
+  if (saveCurrentFirst && elPrompt) {
+    promptDrafts[currentPromptMode] = elPrompt.value;
+  }
+  currentPromptMode = isDanmaku ? 'danmaku' : 'subtitle';
+  if (elPrompt) elPrompt.value = promptDrafts[currentPromptMode];
+  if (elTag)    elTag.textContent = isDanmaku ? '（弹幕兜底版）' : '（纯字幕版）';
+  if (elHint) {
+    elHint.textContent = isDanmaku
+      ? '当前编辑「弹幕兜底版」提示词（开启弹幕兜底时使用，兼容字幕与弹幕时间轴）。切换上方开关可分别查看与编辑两版提示词；必须要求返回 JSON 含 has_ad / start_time / end_time。'
+      : '当前编辑「纯字幕版」提示词（未开启弹幕兜底时使用，不含弹幕数据说明）。切换上方开关可分别查看与编辑两版提示词；必须要求返回 JSON 含 has_ad / start_time / end_time。';
+  }
+}
+
 // ── 读取配置 ───────────────────────────────────────────
 function loadConfig() {
   chrome.storage.sync.get(Object.keys(DEFAULTS), function (data) {
@@ -372,25 +480,35 @@ function loadConfig() {
     var elQwenKey  = document.getElementById('qwenApiKey');
     var elDoubaoKey = document.getElementById('doubaoApiKey');
     var elDoubaoEp  = document.getElementById('doubaoEndpoint');
-    var elPrompt   = document.getElementById('llmPrompt');
+    var elCustomEp  = document.getElementById('customEndpoint');
+    var elCustomKey = document.getElementById('customApiKey');
     var elModelDS  = document.getElementById('modelDeepseek');
     var elModelQW  = document.getElementById('modelQwen');
     var elModelDB  = document.getElementById('modelDoubao');
+    var elModelCU  = document.getElementById('modelCustom');
     var elThinking = document.getElementById('thinkingEnabled');
+
+    var isDanmaku = get('danmakuFallback') === true;
+    promptDrafts.subtitle = resolvePrompt(data.llmPromptSubtitle, DEFAULT_PROMPT_SUBTITLE);
+    promptDrafts.danmaku  = resolvePrompt(data.llmPromptDanmaku,  DEFAULT_PROMPT_DANMAKU);
 
     if (elEnabled)  elEnabled.checked  = get('workflowEnabled');
     if (elAutoSkip) elAutoSkip.checked = get('autoSkip');
-    if (elFallback) elFallback.checked = get('danmakuFallback');
+    if (elFallback) elFallback.checked = isDanmaku;
     if (elApiKey)   elApiKey.value     = get('llmApiKey');
     if (elQwenKey)  elQwenKey.value    = get('qwenApiKey');
     if (elDoubaoKey) elDoubaoKey.value = get('doubaoApiKey');
     if (elDoubaoEp)  elDoubaoEp.value  = get('doubaoEndpoint');
-    if (elPrompt)   elPrompt.value     = get('llmPrompt');
+    if (elCustomEp)  elCustomEp.value  = get('customEndpoint');
+    if (elCustomKey) elCustomKey.value = get('customApiKey');
     if (elModelDS)  elModelDS.value    = get('llmModel');
     if (elModelQW)  elModelQW.value    = get('qwenTextModel');
     if (elModelDB)  elModelDB.value    = get('doubaoModel');
+    if (elModelCU)  elModelCU.value    = get('customModel');
     if (elThinking) elThinking.checked  = get('thinkingEnabled') === true;
 
+    syncPromptUI(isDanmaku, false);
+    setCustomFormat(get('customApiFormat'));
     setProvider(get('llmProvider'));
     setSampleSize(get('danmakuSampleSize'));
     initModelLists();
@@ -400,6 +518,8 @@ function loadConfig() {
 // ── 保存 ──────────────────────────────────────────────
 function saveConfig() {
   var sampleEl = document.getElementById('danmakuSampleSize');
+  var elPrompt = document.getElementById('llmPrompt');
+  if (elPrompt) promptDrafts[currentPromptMode] = elPrompt.value;
   var config = {
     workflowEnabled:   document.getElementById('workflowEnabled').checked,
     autoSkip:          document.getElementById('autoSkip').checked,
@@ -413,7 +533,12 @@ function saveConfig() {
     doubaoApiKey:      document.getElementById('doubaoApiKey').value.trim(),
     doubaoModel:       val('modelDoubao') || DEFAULTS.doubaoModel,
     doubaoEndpoint:    document.getElementById('doubaoEndpoint').value.trim() || DEFAULTS.doubaoEndpoint,
-    llmPrompt:         document.getElementById('llmPrompt').value.trim() || DEFAULT_PROMPT,
+    customApiFormat:   val('customApiFormat') === 'anthropic' ? 'anthropic' : 'openai',
+    customEndpoint:    val('customEndpoint'),
+    customApiKey:      val('customApiKey'),
+    customModel:       val('modelCustom'),
+    llmPromptSubtitle: String(promptDrafts.subtitle || '').trim() || DEFAULT_PROMPT_SUBTITLE,
+    llmPromptDanmaku:  String(promptDrafts.danmaku  || '').trim() || DEFAULT_PROMPT_DANMAKU,
     danmakuSampleSize: sampleEl ? (parseInt(sampleEl.value) || 3) : 3
   };
   chrome.storage.sync.set(config, function () {
@@ -435,7 +560,8 @@ function resetConfig() {
   var elQwenKey   = document.getElementById('qwenApiKey');
   var elDoubaoKey = document.getElementById('doubaoApiKey');
   var elDoubaoEp  = document.getElementById('doubaoEndpoint');
-  var elPrompt    = document.getElementById('llmPrompt');
+  var elCustomEp  = document.getElementById('customEndpoint');
+  var elCustomKey = document.getElementById('customApiKey');
   if (elEnabled)  elEnabled.checked  = DEFAULTS.workflowEnabled;
   if (elAutoSkip) elAutoSkip.checked = DEFAULTS.autoSkip;
   if (elFallback) elFallback.checked = DEFAULTS.danmakuFallback;
@@ -445,13 +571,20 @@ function resetConfig() {
   if (elQwenKey)  elQwenKey.value    = '';
   if (elDoubaoKey) elDoubaoKey.value = '';
   if (elDoubaoEp)  elDoubaoEp.value  = DEFAULTS.doubaoEndpoint;
-  if (elPrompt)   elPrompt.value     = DEFAULTS.llmPrompt;
+  if (elCustomEp)  elCustomEp.value  = '';
+  if (elCustomKey) elCustomKey.value = '';
+  promptDrafts.subtitle = DEFAULT_PROMPT_SUBTITLE;
+  promptDrafts.danmaku  = DEFAULT_PROMPT_DANMAKU;
+  syncPromptUI(DEFAULTS.danmakuFallback, false);
   var mds = document.getElementById('modelDeepseek');
   var mqw = document.getElementById('modelQwen');
   var mdb = document.getElementById('modelDoubao');
+  var mcu = document.getElementById('modelCustom');
   if (mds) mds.value = DEFAULTS.llmModel;
   if (mqw) mqw.value = DEFAULTS.qwenTextModel;
   if (mdb) mdb.value = DEFAULTS.doubaoModel;
+  if (mcu) mcu.value = '';
+  setCustomFormat(DEFAULTS.customApiFormat);
   setProvider(DEFAULTS.llmProvider);
   Object.keys(PROVIDERS).forEach(function (p) {
     setModelItems(p, fallbackItems(p));
@@ -464,7 +597,7 @@ function resetConfig() {
 // ── 连通性测试 ────────────────────────────────────────
 async function runTest() {
   var provider = document.getElementById('llmProvider').value;
-  var apiKey, endpoint, model;
+  var apiKey, endpoint, model, apiFormat = 'openai';
   if (provider === 'deepseek') {
     apiKey = document.getElementById('llmApiKey').value.trim();
     endpoint = 'https://api.deepseek.com/chat/completions';
@@ -473,35 +606,62 @@ async function runTest() {
     apiKey = document.getElementById('qwenApiKey').value.trim();
     endpoint = 'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions';
     model = val('modelQwen') || DEFAULTS.qwenTextModel;
-  } else {
+  } else if (provider === 'doubao') {
     apiKey = document.getElementById('doubaoApiKey').value.trim();
     endpoint = document.getElementById('doubaoEndpoint').value.trim() || 'https://ark.cn-beijing.volces.com/api/v3/chat/completions';
     model = val('modelDoubao') || DEFAULTS.doubaoModel;
+  } else {
+    apiFormat = val('customApiFormat') === 'anthropic' ? 'anthropic' : 'openai';
+    endpoint = normalizeEndpoint(val('customEndpoint'), apiFormat);
+    apiKey = val('customApiKey');
+    model = val('modelCustom');
   }
 
   var resultEl = document.getElementById('testResult');
   var btn      = document.getElementById('testBtn');
 
-  if (!apiKey) { toast('请先填写 API Key', 'error'); return; }
+  if (provider === 'custom') {
+    if (!endpoint) { toast('请先填写 API Endpoint', 'error'); return; }
+    if (!model)    { toast('请先填写模型名', 'error'); return; }
+  } else if (!apiKey) {
+    toast('请先填写 API Key', 'error');
+    return;
+  }
 
   btn.textContent = '测试中...';
   btn.disabled = true;
   resultEl.style.display = 'none';
 
   var thinking = document.getElementById('thinkingEnabled').checked === true;
-  var payload = {
-    model: model,
-    max_tokens: thinking ? 300 : 32,
-    stream: false,
-    messages: [{ role: 'user', content: '请回复"连接成功"四个字。' }]
-  };
-  if (provider === 'qwen') payload.enable_thinking = thinking;
-  else payload.thinking = { type: thinking ? 'enabled' : 'disabled' };
+  var headers = { 'Content-Type': 'application/json' };
+  var payload;
+
+  if (apiFormat === 'anthropic') {
+    if (apiKey) headers['x-api-key'] = apiKey;
+    headers['anthropic-version'] = '2023-06-01';
+    headers['anthropic-dangerous-direct-browser-access'] = 'true';
+    payload = {
+      model: model,
+      max_tokens: thinking ? 1500 : 64,
+      messages: [{ role: 'user', content: '请回复"连接成功"四个字。' }]
+    };
+    if (thinking) payload.thinking = { type: 'enabled', budget_tokens: 1024 };
+  } else {
+    if (apiKey) headers['Authorization'] = 'Bearer ' + apiKey;
+    payload = {
+      model: model,
+      max_tokens: thinking ? 300 : 32,
+      stream: false,
+      messages: [{ role: 'user', content: '请回复"连接成功"四个字。' }]
+    };
+    if (provider === 'qwen') payload.enable_thinking = thinking;
+    else if (provider === 'deepseek' || provider === 'doubao') payload.thinking = { type: thinking ? 'enabled' : 'disabled' };
+  }
 
   try {
     var res = await fetch(endpoint, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + apiKey },
+      headers: headers,
       body: JSON.stringify(payload)
     });
     var rawText = await res.text();
@@ -511,8 +671,16 @@ async function runTest() {
     }
     if (!res.ok) throw new Error('HTTP ' + res.status + ': ' + (data.error && data.error.message ? data.error.message : JSON.stringify(data)));
 
-    var reply = (data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content) || '（空响应）';
-    resultEl.textContent = '✅ 连接成功！\n回复: ' + reply + '\nToken: ' + JSON.stringify(data.usage);
+    var reply;
+    if (apiFormat === 'anthropic') {
+      reply = Array.isArray(data.content)
+        ? data.content.filter(function (b) { return b && b.type === 'text'; }).map(function (b) { return b.text || ''; }).join('').trim()
+        : '';
+      reply = reply || '（空响应）';
+    } else {
+      reply = (data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content) || '（空响应）';
+    }
+    resultEl.textContent = '✅ 连接成功！\n地址: ' + endpoint + '\n回复: ' + reply + '\nToken: ' + JSON.stringify(data.usage);
     resultEl.className = 'ok';
     resultEl.style.display = 'block';
     toast('连接正常 ✅', 'success');
@@ -520,7 +688,7 @@ async function runTest() {
     resultEl.textContent = '❌ 失败\n' + e.message;
     resultEl.className = 'err';
     resultEl.style.display = 'block';
-    toast('连接失败，检查 API Key', 'error');
+    toast('连接失败，请检查接口配置', 'error');
   } finally {
     btn.textContent = '发送测试请求';
     btn.disabled = false;
@@ -530,6 +698,26 @@ async function runTest() {
 // ── DOM 就绪 ──────────────────────────────────────────
 document.addEventListener('DOMContentLoaded', function () {
   loadConfig();
+
+  var elFallback = document.getElementById('danmakuFallback');
+  if (elFallback) {
+    elFallback.addEventListener('change', function () {
+      syncPromptUI(elFallback.checked, true);
+    });
+  }
+
+  var resetPromptBtn = document.getElementById('resetPromptBtn');
+  if (resetPromptBtn) {
+    resetPromptBtn.addEventListener('click', function () {
+      if (currentPromptMode === 'danmaku') {
+        promptDrafts.danmaku = DEFAULT_PROMPT_DANMAKU;
+      } else {
+        promptDrafts.subtitle = DEFAULT_PROMPT_SUBTITLE;
+      }
+      syncPromptUI(currentPromptMode === 'danmaku', false);
+      toast('已恢复当前版本默认提示词（点击保存生效）', 'info');
+    });
+  }
 
   var slider = document.getElementById('danmakuSampleSize');
   if (slider) {
@@ -541,6 +729,9 @@ document.addEventListener('DOMContentLoaded', function () {
 
   document.querySelectorAll('.ptab').forEach(function (t) {
     t.addEventListener('click', function () { setProvider(t.dataset.p); });
+  });
+  document.querySelectorAll('.ftab').forEach(function (t) {
+    t.addEventListener('click', function () { setCustomFormat(t.dataset.fmt); });
   });
   Object.keys(PROVIDERS).forEach(function (p) {
     bindModelCombo(p);

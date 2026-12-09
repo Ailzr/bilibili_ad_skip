@@ -28,10 +28,14 @@
     .sl::before{content:'';position:absolute;width:18px;height:18px;left:3px;top:3px;background:#fff;border-radius:50%;transition:transform .2s}
     .sw input:checked+.sl{background:var(--ac)}
     .sw input:checked+.sl::before{transform:translateX(20px)}
-    .ptabs{display:flex;gap:8px;margin-bottom:20px}
-    .ptab{padding:8px 20px;border-radius:8px;border:1px solid var(--bdr);font-size:13px;font-weight:500;cursor:pointer;background:transparent;color:var(--mu);transition:all .15s}
+    .ptabs{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:20px}
+    .ptab{padding:8px 18px;border-radius:8px;border:1px solid var(--bdr);font-size:13px;font-weight:500;cursor:pointer;background:transparent;color:var(--mu);transition:all .15s}
     .ptab:hover{border-color:var(--ac);color:var(--ac)}
     .ptab.active{background:rgba(0,161,214,.15);border-color:var(--ac);color:var(--ac)}
+    .ftabs{display:flex;gap:8px}
+    .ftab{padding:6px 14px;border-radius:7px;border:1px solid var(--bdr);font-size:12px;font-weight:500;cursor:pointer;background:transparent;color:var(--mu);transition:all .15s}
+    .ftab:hover{border-color:var(--ac);color:var(--ac)}
+    .ftab.active{background:rgba(0,161,214,.15);border-color:var(--ac);color:var(--ac)}
     .field{margin-bottom:18px}
     .field:last-child{margin-bottom:0}
     .field label{display:block;font-size:13px;font-weight:500;color:var(--mu);margin-bottom:7px}
@@ -124,9 +128,12 @@
     </div>
 
     <div class="field" style="margin-top:18px">
-      <label>分析指令（System Prompt）</label>
-      <textarea id="llmPrompt"></textarea>
-      <p class="hint">必须要求返回 JSON 格式含 has_ad / start_time / end_time</p>
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:7px">
+        <label style="margin-bottom:0">分析指令（System Prompt）<span id="promptModeTag" style="font-weight:400;color:var(--ac)">（纯字幕版）</span></label>
+        <button type="button" id="resetPromptBtn" style="background:transparent;border:1px solid var(--bdr);color:var(--mu);font-size:11px;padding:3px 9px;border-radius:6px;cursor:pointer">恢复当前版本默认</button>
+      </div>
+      <textarea id="llmPrompt" rows="10"></textarea>
+      <p class="hint" id="promptHint">当前编辑「纯字幕版」提示词（未开启弹幕兜底时使用，不含弹幕数据说明）。切换上方开关可分别查看与编辑两版提示词；必须要求返回 JSON 含 has_ad / start_time / end_time。</p>
     </div>
 
     <div class="field">
@@ -154,8 +161,9 @@
     </div>
     <div class="ptabs">
       <button class="ptab active" data-p="deepseek">DeepSeek</button>
-      <button class="ptab" data-p="qwen">通义千问</button>
-      <button class="ptab" data-p="doubao">豆包</button>
+      <button class="ptab" data-p="qwen">阿里云百炼</button>
+      <button class="ptab" data-p="doubao">火山引擎</button>
+      <button class="ptab" data-p="custom">自定义接口</button>
     </div>
     <input type="hidden" id="llmProvider" value="deepseek">
 
@@ -225,10 +233,44 @@
       </div>
     </div>
 
+    <div id="sec-custom" style="display:none">
+      <div class="field">
+        <label>接口格式</label>
+        <div class="ftabs">
+          <button type="button" class="ftab active" data-fmt="openai">OpenAI API</button>
+          <button type="button" class="ftab" data-fmt="anthropic">Anthropic API</button>
+        </div>
+        <input type="hidden" id="customApiFormat" value="openai">
+        <p class="hint" id="customFormatHint">使用 OpenAI 兼容格式（<code>Authorization: Bearer</code> + <code>/chat/completions</code>）</p>
+      </div>
+      <div class="field">
+        <label>API Endpoint <span class="req">*</span></label>
+        <input type="text" id="customEndpoint" placeholder="https://api.openai.com/v1" autocomplete="off" spellcheck="false">
+        <p class="hint" id="customEndpointHint">填写 Base URL（如 <code>https://api.openai.com/v1</code>）或完整地址（<code>.../chat/completions</code>），会自动补全路径</p>
+      </div>
+      <div class="field">
+        <label>API Key</label>
+        <input type="password" id="customApiKey" placeholder="sk-xxxxxxxxxxxxxxxxxxxxxxxx">
+        <p class="hint">如使用本地无鉴权服务（如 Ollama）可留空</p>
+      </div>
+      <div class="field">
+        <label>模型 <span class="req">*</span></label>
+        <div class="model-row">
+          <div class="combo">
+            <input type="text" id="modelCustom" placeholder="gpt-4o-mini / claude-sonnet-4-20250514" autocomplete="off" spellcheck="false">
+            <button type="button" class="combo-btn" data-provider="custom" aria-label="展开模型列表"></button>
+            <div class="combo-menu" id="menuCustom"></div>
+          </div>
+          <button type="button" class="btn-refresh" id="refreshCustom" title="从 /models 拉取模型列表">↻</button>
+        </div>
+        <p class="hint" id="hintCustom">可直接手动填写模型名，也可点右侧 ↻ 尝试从 <code>/models</code> 拉取列表</p>
+      </div>
+    </div>
+
     <div class="trow" style="border-top:1px solid var(--bdr);border-bottom:none;margin-top:6px;padding-top:18px;padding-bottom:0;margin-bottom:0">
       <div>
         <div class="lbl">开启思考模式</div>
-        <div class="sub">关闭时直接给结论，更快更省 token；开启后模型先推理再回答，疑难视频判断更准但更慢（对三个供应商都生效）</div>
+        <div class="sub">关闭时直接给结论，更快更省 token；开启后模型先推理再回答，疑难视频判断更准但更慢（DeepSeek / 阿里云百炼 / 火山引擎 / 自定义 Anthropic 生效）</div>
       </div>
       <label class="sw"><input type="checkbox" id="thinkingEnabled"><span class="sl"></span></label>
     </div>

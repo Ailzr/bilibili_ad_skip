@@ -542,7 +542,7 @@
     }
 
     var header = '视频时长: ' + fmtT(duration || 0) + '\n'
-      + '弹幕时间轴（⭐空降=有概率是观众跳过广告的落点，通常是广告起点；⭐感谢=有概率是广告结束信号）：\n';
+      + '弹幕时间轴（⭐空降=发弹幕时间通常是广告起点、指向时间通常是广告终点；⭐感谢=通常是广告结束/正片恢复信号）：\n';
     return header + lines.join('\n') + airdropSummary;
   }
 
@@ -648,14 +648,45 @@
     setCache(k, { ts: Date.now(), result: result });
   }
 
+  var DEFAULT_PROMPT_SUBTITLE = '你是B站视频商单广告检测助手。我会提供视频标题和带时间轴的字幕（每行格式为 [mm:ss] 内容 或 [hh:mm:ss] 内容），请判断视频中是否存在UP主口播的商业广告/恰饭/赞助推广片段。\n\n【识别标准】\n1. 属于广告：UP主在正片中插入或片头/片尾口播的第三方商业推广，常见特征包括：生硬或丝滑转场引入产品、集中介绍卖点/参数/价格优惠、引导点击评论区置顶链接/小黄车/领券/下单/搜口令等（如转转、妙界、拼多多、各类数码/按摩仪/零食/游戏/APP推广等，不限于此）。\n2. 不属于广告：结合视频标题判断，若视频主题本身就是评测/介绍/讨论某产品或品牌，其正文内容不算广告；仅顺口提及品牌、无导购意图的片段不算广告；单纯的“一键三连/点赞关注/充电”等互动不算广告。\n3. 拿不准时宁可判定无广告，避免误跳正片。\n\n【时间范围确定】\n- start_time：广告转场或口播推广开始的那句字幕时间，转换为整数秒（如 03:25 -> 205）。\n- end_time：推广结束、正片恢复的那句字幕时间（或最后一句导购/领券字幕结束后的时间），转换为整数秒，且必须大于 start_time。\n- 若存在多段广告，返回最主要/最长的一段。\n\n【输出格式】\n严格只返回一行合法 JSON，不要任何解释、不要 Markdown 代码块。has_ad 必须为布尔值 true 或 false；start_time、end_time 为整数秒。\n有广告示例：{"has_ad":true,"start_time":120,"end_time":180}\n无广告示例：{"has_ad":false,"start_time":0,"end_time":0}';
+
+  var DEFAULT_PROMPT_DANMAKU = '你是B站视频商单广告检测助手。我会提供视频标题，以及带时间轴的字幕（格式 [mm:ss] 内容）或无字幕时的弹幕时间轴数据，请判断视频中是否存在UP主口播的商业广告/恰饭/赞助推广片段。\n\n【识别标准】\n1. 属于广告：UP主在正片中插入或片头/片尾口播的第三方商业推广，常见特征包括：转场引入产品、集中介绍卖点/参数/优惠、引导点击评论区置顶链接/小黄车/领券/下单/搜口令等（如转转、妙界、拼多多、各类数码/按摩仪/零食/游戏/APP推广等，不限于此）。\n2. 不属于广告：结合视频标题判断，若视频主题本身就是评测/介绍/讨论某产品或品牌，其正文内容不算广告；仅顺口提及品牌、无导购意图的不算广告；单纯的“一键三连/点赞关注/充电”等互动不算广告。\n3. 拿不准时宁可判定无广告，避免误跳正片。\n\n【字幕定位规则】（输入为字幕时）\n- start_time：广告转场或口播推广开始的那句字幕时间（整数秒，如 03:25 -> 205）。\n- end_time：推广结束、正片恢复的那句字幕时间（整数秒，且大于 start_time）。\n\n【弹幕数据说明与定位规则】（输入为弹幕时间轴时）\n- 格式：[时间] (弹幕数) 弹幕内容，末尾可能附带【空降弹幕汇总】。\n- ⭐空降 标记（强信号）：发出空降弹幕的时间点通常是广告起始点（start_time）；弹幕中指向的目标时间（如“空降5:35”中的 5:35）通常是广告结束点（end_time）。请结合【空降弹幕汇总】取多数观众共识，忽略个别玩梗或明显异常的空降。\n- ⭐感谢 标记（辅助信号）：如“谢谢xxx”“感谢赞助/指路”等，常出现在正片恢复处，可用于佐证 end_time。\n- 结合周围普通弹幕（如“恰饭”“转转”“妙界”“丝滑”“猝不及防”等）交叉验证，排除非广告片段的空降（如跳过片头/高能预警）。\n\n【输出格式】\n若存在多段广告，返回最主要/最长的一段。严格只返回一行合法 JSON，不要任何解释、不要 Markdown 代码块。has_ad 必须为布尔值 true 或 false；start_time、end_time 为整数秒。\n有广告示例：{"has_ad":true,"start_time":120,"end_time":180}\n无广告示例：{"has_ad":false,"start_time":0,"end_time":0}';
+
+  function resolveSystemPrompt(cfg) {
+    var useDanmakuPrompt = cfg.danmakuFallback === true;
+    var raw = String(useDanmakuPrompt ? (cfg.llmPromptDanmaku || '') : (cfg.llmPromptSubtitle || '')).trim();
+    return raw || (useDanmakuPrompt ? DEFAULT_PROMPT_DANMAKU : DEFAULT_PROMPT_SUBTITLE);
+  }
+
+  function normalizeEndpoint(rawUrl, apiFormat) {
+    var u = String(rawUrl || '').trim().replace(/\/+$/, '');
+    if (!u) return '';
+    if (apiFormat === 'anthropic') {
+      if (/\/messages$/i.test(u)) return u;
+      if (/\/v\d+(?:[a-z0-9_-]*)?$/i.test(u)) return u + '/messages';
+      return u + '/v1/messages';
+    }
+    if (/\/chat\/completions$/i.test(u)) return u;
+    if (/\/v\d+(?:[a-z0-9_-]*)?$/i.test(u)) return u + '/chat/completions';
+    return u + '/v1/chat/completions';
+  }
+
   // ── LLM 调用 ─────────────────────────────────────────
-  async function fetchLLMOnce(endpoint, apiKey, body, timeoutMs) {
+  async function fetchLLMOnce(endpoint, apiKey, body, timeoutMs, apiFormat) {
     var controller = new AbortController();
     var timer = setTimeout(function () { controller.abort(); }, timeoutMs);
+    var headers = { 'Content-Type': 'application/json' };
+    if (apiFormat === 'anthropic') {
+      if (apiKey) headers['x-api-key'] = apiKey;
+      headers['anthropic-version'] = '2023-06-01';
+      headers['anthropic-dangerous-direct-browser-access'] = 'true';
+    } else if (apiKey) {
+      headers['Authorization'] = 'Bearer ' + apiKey;
+    }
     try {
       var r = await fetch(endpoint, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + apiKey },
+        headers: headers,
         body: JSON.stringify(body),
         signal: controller.signal
       });
@@ -663,6 +694,16 @@
       if (!r.ok) throw new Error('HTTP ' + r.status + ': ' + text.slice(0, 300));
       var d;
       try { d = JSON.parse(text); } catch (e) { throw new Error('响应非 JSON: ' + text.slice(0, 200)); }
+
+      if (apiFormat === 'anthropic') {
+        var blocks = Array.isArray(d.content) ? d.content : [];
+        var aOut = blocks
+          .filter(function (b) { return b && b.type === 'text'; })
+          .map(function (b) { return b.text || ''; })
+          .join('');
+        var reason = d.stop_reason === 'max_tokens' ? 'length' : d.stop_reason;
+        return { content: String(aOut).trim(), finishReason: reason };
+      }
 
       var choice = d.choices && d.choices[0];
       var out = (choice && choice.message && choice.message.content) || '';
@@ -682,24 +723,32 @@
     var provider = cfg.llmProvider || 'deepseek';
     var isQwen = provider === 'qwen';
     var isDoubao = provider === 'doubao';
+    var isCustom = provider === 'custom';
+    var apiFormat = 'openai';
     var endpoint, apiKey, model, name;
-    if (isDoubao) {
+    if (isCustom) {
+      apiFormat = cfg.customApiFormat === 'anthropic' ? 'anthropic' : 'openai';
+      endpoint = normalizeEndpoint(cfg.customEndpoint, apiFormat);
+      apiKey = cfg.customApiKey || '';
+      model = cfg.customModel || '';
+      name = '自定义(' + (apiFormat === 'anthropic' ? 'Anthropic' : 'OpenAI') + ')';
+    } else if (isDoubao) {
       endpoint = cfg.doubaoEndpoint || 'https://ark.cn-beijing.volces.com/api/v3/chat/completions';
       apiKey = cfg.doubaoApiKey;
       model = cfg.doubaoModel || 'doubao-seed-2-0-pro-260215';
-      name = '豆包';
+      name = '火山引擎';
     } else if (isQwen) {
       endpoint = 'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions';
       apiKey = cfg.qwenApiKey;
       model = cfg.qwenTextModel || 'qwen3.8-flash';
-      name = '通义千问';
+      name = '阿里云百炼';
     } else {
       endpoint = 'https://api.deepseek.com/chat/completions';
       apiKey = cfg.llmApiKey;
       model = cfg.llmModel || 'deepseek-flash';
       name = 'DeepSeek';
     }
-    var autoSkip = cfg.autoSkip !== false;
+    var autoSkip = cfg.autoSkip === true;
     var isDanmaku = mode.indexOf('弹幕') >= 0;
     var timeoutMs = isDanmaku ? 120000 : 90000;
     var maxAttempts = 3;
@@ -707,22 +756,34 @@
     dbg('🤖 ' + name + ' (' + model + ') [' + mode + '] autoSkip=' + autoSkip + ' timeout=' + (timeoutMs / 1000) + 's');
     showStatus('🤖 ' + name + ' 分析中...');
 
-    // 思考模式：DeepSeek / 豆包用 thinking.type，通义千问用顶层 enable_thinking
+    // 思考模式：DeepSeek / 火山引擎用 thinking.type，阿里云百炼用顶层 enable_thinking，Anthropic 用 thinking.budget_tokens
     var thinking = cfg.thinkingEnabled === true;
 
+    var systemPrompt = resolveSystemPrompt(cfg);
     var userMsg = '视频标题：《' + title + '》\n视频ID：' + key + '\n\n' + content;
-    var body = {
-      model: model, temperature: 0.1, stream: false,
-      // 思考内容也计入 max_tokens，开启思考时给更宽的上限，少走一轮截断重试
-      max_tokens: thinking ? 2048 : 1024,
-      messages: [
-        { role: 'system', content: cfg.llmPrompt },
-        { role: 'user',   content: userMsg }
-      ]
-    };
-
-    if (isQwen) body.enable_thinking = thinking;
-    else body.thinking = { type: thinking ? 'enabled' : 'disabled' };
+    var body;
+    if (apiFormat === 'anthropic') {
+      body = {
+        model: model,
+        max_tokens: thinking ? 4096 : 1024,
+        system: systemPrompt,
+        messages: [{ role: 'user', content: userMsg }]
+      };
+      if (thinking) body.thinking = { type: 'enabled', budget_tokens: 1024 };
+      else body.temperature = 0.1;
+    } else {
+      body = {
+        model: model, temperature: 0.1, stream: false,
+        // 思考内容也计入 max_tokens，开启思考时给更宽的上限，少走一轮截断重试
+        max_tokens: thinking ? 2048 : 1024,
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user',   content: userMsg }
+        ]
+      };
+      if (isQwen) body.enable_thinking = thinking;
+      else if (!isCustom) body.thinking = { type: thinking ? 'enabled' : 'disabled' };
+    }
     dbg('思考模式: ' + (thinking ? '开启' : '关闭'));
 
     var lastErr = null;
@@ -732,7 +793,7 @@
         await sleep(2000 * attempt);
       }
       try {
-        var resp = await fetchLLMOnce(endpoint, apiKey, body, timeoutMs);
+        var resp = await fetchLLMOnce(endpoint, apiKey, body, timeoutMs, apiFormat);
         if (resp.content) {
           var parsed = handleResult(resp.content, name + '/' + mode, autoSkip, key);
           if (parsed) return;
@@ -765,13 +826,19 @@
     var cfg = await new Promise(function (resolve) {
       chrome.storage.sync.get([
         'workflowEnabled', 'autoSkip', 'danmakuFallback', 'thinkingEnabled', 'llmProvider', 'llmApiKey', 'llmModel',
-        'qwenApiKey', 'qwenTextModel', 'doubaoApiKey', 'doubaoModel', 'doubaoEndpoint', 'llmPrompt', 'danmakuSampleSize'
+        'qwenApiKey', 'qwenTextModel', 'doubaoApiKey', 'doubaoModel', 'doubaoEndpoint',
+        'customApiFormat', 'customEndpoint', 'customApiKey', 'customModel',
+        'llmPromptSubtitle', 'llmPromptDanmaku', 'danmakuSampleSize'
       ], resolve);
     });
 
     if (!cfg.workflowEnabled) { dbg('工作流未启用'); return; }
-    var apiKey = cfg.llmProvider === 'qwen' ? cfg.qwenApiKey : (cfg.llmProvider === 'doubao' ? cfg.doubaoApiKey : cfg.llmApiKey);
-    if (!apiKey) { warn('请在设置页填写 API Key'); return; }
+    if (cfg.llmProvider === 'custom') {
+      if (!cfg.customEndpoint || !cfg.customModel) { warn('请在设置页填写自定义接口的 Endpoint 和模型名'); return; }
+    } else {
+      var apiKey = cfg.llmProvider === 'qwen' ? cfg.qwenApiKey : (cfg.llmProvider === 'doubao' ? cfg.doubaoApiKey : cfg.llmApiKey);
+      if (!apiKey) { warn('请在设置页填写 API Key'); return; }
+    }
 
     var sampleSize = Math.max(3, Math.min(15, parseInt(cfg.danmakuSampleSize) || 3));
 
@@ -821,7 +888,7 @@
       });
       if (!cfg.workflowEnabled) { dbg('工作流未启用'); return; }
 
-      var autoSkip = cfg.autoSkip !== false;
+      var autoSkip = cfg.autoSkip === true;
       var cache = getCache(vid.key);
 
       if (isFreshCache(cache) && cache.result) {
