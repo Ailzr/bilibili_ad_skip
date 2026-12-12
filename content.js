@@ -877,15 +877,78 @@
   }
 
   // ── LLM 调用 ─────────────────────────────────────────
-  async function fetchLLMOnce(endpoint, apiKey, body, timeoutMs, apiFormat, extSignal) {
-    var controller = new AbortController();
-    var abortedByExt = false;
-    var onExtAbort = function () { abortedByExt = true; controller.abort(); };
-    if (extSignal) {
-      if (extSignal.aborted) { abortedByExt = true; controller.abort(); }
-      else extSignal.addEventListener('abort', onExtAbort, { once: true });
-    }
-    var timer = setTimeout(function () { controller.abort(); }, timeoutMs);
+  // 自定义接口走 background 代理：内容脚本的 fetch 受页面来源的 CORS 约束，
+  // Service Worker 享有 host_permissions 豁免，可直连本地/内网接口。
+  function fetchViaBackground(endpoint, headers, bodyStr, timeoutMs, extSignal) {
+    if (extSignal && extSignal.aborted) return Promise.reject(makeCancelledError());
+    var requestId = 'req_' + Date.now() + '_' + Math.random().toString(36).slice(2);
+
+    return new Promise(function (resolve, reject) {
+      var settled = false;
+
+      var cleanup = function () {
+        clearTimeout(timer);
+        if (extSignal) extSignal.removeEventListener('abort', onExtAbort);
+      };
+
+      var abortInBackground = function () {
+        try { chrome.runtime.sendMessage({ type: 'BSK_LLM_ABORT', requestId: requestId }); } catch (e) {}
+      };
+
+      var onExtAbort = function () {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        abortInBackground();
+        reject(makeCancelledError());
+      };
+
+      var timer = setTimeout(function () {
+        if (settled) return;
+        settled = true;
+        if (extSignal) extSignal.removeEventListener('abort', onExtAbort);
+        abortInBackground();
+        reject(new Error('请求超时（' + Math.round(timeoutMs / 1000) + 's）'));
+      }, timeoutMs);
+
+      if (extSignal) extSignal.addEventListener('abort', onExtAbort, { once: true });
+
+      try {
+        chrome.runtime.sendMessage({
+          type: 'BSK_LLM_FETCH',
+          requestId: requestId,
+          endpoint: endpoint,
+          headers: headers,
+          body: bodyStr,
+          timeoutMs: timeoutMs
+        }, function (resp) {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          if (chrome.runtime && chrome.runtime.lastError) {
+            reject(new Error('后台代理不可用: ' + chrome.runtime.lastError.message));
+            return;
+          }
+          if (!resp || !resp.success) {
+            if (resp && resp.aborted) {
+              reject(new Error('请求超时（' + Math.round(timeoutMs / 1000) + 's）'));
+              return;
+            }
+            reject(new Error((resp && resp.error) || '后台代理请求失败'));
+            return;
+          }
+          resolve({ status: resp.status, ok: resp.okStatus, text: resp.text });
+        });
+      } catch (e) {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(e);
+      }
+    });
+  }
+
+  async function fetchLLMOnce(endpoint, apiKey, body, timeoutMs, apiFormat, extSignal, useBackground) {
     var headers = { 'Content-Type': 'application/json' };
     if (apiFormat === 'anthropic') {
       if (apiKey) headers['x-api-key'] = apiKey;
@@ -894,45 +957,66 @@
     } else if (apiKey) {
       headers['Authorization'] = 'Bearer ' + apiKey;
     }
-    try {
-      var r = await fetch(endpoint, {
-        method: 'POST',
-        headers: headers,
-        body: JSON.stringify(body),
-        signal: controller.signal
-      });
-      var text = await r.text();
-      if (!r.ok) throw new Error('HTTP ' + r.status + ': ' + text.slice(0, 300));
-      var d;
-      try { d = JSON.parse(text); } catch (e) { throw new Error('响应非 JSON: ' + text.slice(0, 200)); }
 
-      if (apiFormat === 'anthropic') {
-        var blocks = Array.isArray(d.content) ? d.content : [];
-        var aOut = blocks
-          .filter(function (b) { return b && b.type === 'text'; })
-          .map(function (b) { return b.text || ''; })
-          .join('');
-        var reason = d.stop_reason === 'max_tokens' ? 'length' : d.stop_reason;
-        return { content: String(aOut).trim(), finishReason: reason };
-      }
+    var status, ok, text;
 
-      var choice = d.choices && d.choices[0];
-      var out = (choice && choice.message && choice.message.content) || '';
-      if (Array.isArray(out)) {
-        out = out.map(function (part) { return (part && part.text) ? part.text : ''; }).join('');
+    if (useBackground) {
+      var bg = await fetchViaBackground(endpoint, headers, JSON.stringify(body), timeoutMs, extSignal);
+      status = bg.status;
+      ok = bg.ok;
+      text = bg.text;
+    } else {
+      var controller = new AbortController();
+      var abortedByExt = false;
+      var onExtAbort = function () { abortedByExt = true; controller.abort(); };
+      if (extSignal) {
+        if (extSignal.aborted) { abortedByExt = true; controller.abort(); }
+        else extSignal.addEventListener('abort', onExtAbort, { once: true });
       }
-      if (choice && choice.message && Array.isArray(choice.message.reasoning_content)) {
-        out = out || choice.message.reasoning_content.join('');
+      var timer = setTimeout(function () { controller.abort(); }, timeoutMs);
+      try {
+        var r = await fetch(endpoint, {
+          method: 'POST',
+          headers: headers,
+          body: JSON.stringify(body),
+          signal: controller.signal
+        });
+        status = r.status;
+        ok = r.ok;
+        text = await r.text();
+      } catch (e) {
+        if (abortedByExt) throw makeCancelledError();
+        if (e.name === 'AbortError') throw new Error('请求超时（' + Math.round(timeoutMs / 1000) + 's）');
+        throw e;
+      } finally {
+        clearTimeout(timer);
+        if (extSignal) extSignal.removeEventListener('abort', onExtAbort);
       }
-      return { content: String(out).trim(), finishReason: choice && choice.finish_reason };
-    } catch (e) {
-      if (abortedByExt) throw makeCancelledError();
-      if (e.name === 'AbortError') throw new Error('请求超时（' + Math.round(timeoutMs / 1000) + 's）');
-      throw e;
-    } finally {
-      clearTimeout(timer);
-      if (extSignal) extSignal.removeEventListener('abort', onExtAbort);
     }
+
+    if (!ok) throw new Error('HTTP ' + status + ': ' + String(text).slice(0, 300));
+    var d;
+    try { d = JSON.parse(text); } catch (e) { throw new Error('响应非 JSON: ' + String(text).slice(0, 200)); }
+
+    if (apiFormat === 'anthropic') {
+      var blocks = Array.isArray(d.content) ? d.content : [];
+      var aOut = blocks
+        .filter(function (b) { return b && b.type === 'text'; })
+        .map(function (b) { return b.text || ''; })
+        .join('');
+      var reason = d.stop_reason === 'max_tokens' ? 'length' : d.stop_reason;
+      return { content: String(aOut).trim(), finishReason: reason };
+    }
+
+    var choice = d.choices && d.choices[0];
+    var out = (choice && choice.message && choice.message.content) || '';
+    if (Array.isArray(out)) {
+      out = out.map(function (part) { return (part && part.text) ? part.text : ''; }).join('');
+    }
+    if (choice && choice.message && Array.isArray(choice.message.reasoning_content)) {
+      out = out || choice.message.reasoning_content.join('');
+    }
+    return { content: String(out).trim(), finishReason: choice && choice.finish_reason };
   }
 
   async function requestLLMResult(cfg, content, title, vidKey, mode, statusSuffix, runCtx) {
@@ -1015,7 +1099,7 @@
         if (runCtx && runCtx.isStale()) throw makeCancelledError();
       }
       try {
-        var resp = await fetchLLMOnce(endpoint, apiKey, body, timeoutMs, apiFormat, runCtx && runCtx.signal);
+        var resp = await fetchLLMOnce(endpoint, apiKey, body, timeoutMs, apiFormat, runCtx && runCtx.signal, isCustom);
         if (runCtx && runCtx.isStale()) throw makeCancelledError();
         if (resp.content) {
           var parsed = parseLLMOutput(resp.content);

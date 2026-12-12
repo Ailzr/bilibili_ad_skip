@@ -4,6 +4,7 @@
   "version": "1.5.0",
   "description": "一键提取B站字幕（带时间轴/纯文本），并通过字幕/弹幕+LLM自动检测跳过商单广告，完全本地运行",
   "permissions": ["activeTab", "scripting", "storage"],
+  "background": { "service_worker": "background.js" },
   "host_permissions": [
     "https://*.bilibili.com/*",
     "https://comment.bilibili.com/*",
