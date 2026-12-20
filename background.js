@@ -1,4 +1,4 @@
-// B站跳广告 background.js v2.1
+// B站跳广告 background.js v2.2
 // 作用：在 Service Worker 中代理受 CORS 约束的请求，并按设置页 logLevel 统一控制日志输出：
 // 1. 自定义 LLM / SponsorBlock 提交接口（POST JSON）
 // 2. 通用 GET 请求（如 SponsorBlock 查询）
@@ -9,6 +9,7 @@
   var P = '[B站跳广告][BG]';
   var LOG_LEVELS = { off: 0, error: 1, info: 2, debug: 3 };
   var currentLogLevel = LOG_LEVELS.info;
+  var logLevelLoaded = false;
 
   function setLogLevel(level) {
     currentLogLevel = Object.prototype.hasOwnProperty.call(LOG_LEVELS, level)
@@ -16,24 +17,40 @@
       : LOG_LEVELS.info;
   }
 
-  function dbg(scope, msg) {
-    if (currentLogLevel < LOG_LEVELS.debug) return;
-    console.log(P + '[DEBUG][' + scope + '] ' + msg);
+  var logLevelReady = new Promise(function (resolve) {
+    try {
+      chrome.storage.sync.get(['logLevel'], function (res) {
+        if (!chrome.runtime.lastError && res && res.logLevel) setLogLevel(res.logLevel);
+        logLevelLoaded = true;
+        resolve();
+      });
+    } catch (e) {
+      logLevelLoaded = true;
+      resolve();
+    }
+  });
+
+  function emitLog(minLevel, method, levelTag, scope, msg) {
+    var output = function () {
+      if (currentLogLevel < minLevel) return;
+      console[method](P + '[' + levelTag + '][' + scope + '] ' + msg);
+    };
+    if (logLevelLoaded) output();
+    else logLevelReady.then(output);
   }
 
-  function warn(scope, msg) {
-    if (currentLogLevel < LOG_LEVELS.error) return;
-    console.warn(P + '[WARN][' + scope + '] ' + msg);
-  }
+  function dbg(scope, msg)   { emitLog(LOG_LEVELS.debug, 'log',   'DEBUG', scope, msg); }
+  function log(scope, msg)   { emitLog(LOG_LEVELS.info,  'log',   'INFO',  scope, msg); }
+  function warn(scope, msg)  { emitLog(LOG_LEVELS.error, 'warn',  'WARN',  scope, msg); }
+  function error(scope, msg) { emitLog(LOG_LEVELS.error, 'error', 'ERROR', scope, msg); }
 
   try {
-    chrome.storage.sync.get(['logLevel'], function (res) {
-      if (!chrome.runtime.lastError && res && res.logLevel) setLogLevel(res.logLevel);
-    });
     if (chrome.storage && chrome.storage.onChanged) {
       chrome.storage.onChanged.addListener(function (changes, areaName) {
         if (areaName === 'sync' && changes && changes.logLevel) {
-          setLogLevel(changes.logLevel.newValue);
+          var nv = changes.logLevel.newValue;
+          setLogLevel(nv);
+          dbg('日志', '后台日志级别已切换为 ' + nv);
         }
       });
     }
@@ -145,6 +162,7 @@
       if (msg.type === 'meta') {
         meta = msg;
         chunks = [];
+        dbg('ASR上传', '收到上传元数据 endpoint=' + (meta.endpoint || '') + ' filename=' + (meta.filename || 'audio.m4a'));
         return;
       }
 
@@ -186,6 +204,7 @@
           safePost({ type: 'result', success: false, error: '音频重组失败: ' + e.message });
           return;
         }
+        var chunkCount = chunks.length;
         chunks = [];
 
         var form = new FormData();
@@ -216,7 +235,7 @@
           controller.abort();
         }, timeoutMs);
 
-        dbg('ASR上传', 'POST ' + meta.endpoint + ' size=' + (blob.size / 1048576).toFixed(2) + 'MB');
+        dbg('ASR上传', 'POST ' + meta.endpoint + ' chunks=' + chunkCount + ' size=' + (blob.size / 1048576).toFixed(2) + 'MB');
 
         fetch(meta.endpoint, {
           method: 'POST',

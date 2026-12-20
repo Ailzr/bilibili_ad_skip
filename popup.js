@@ -1,5 +1,34 @@
-// popup.js v11.0 — 字幕提取（带时间轴 / 纯文本）
+// popup.js v11.1 — 字幕提取（带时间轴 / 纯文本）+ 统一日志级别控制
 var state = { tab: 'timed', data: null, lan: '', busy: false };
+
+var POP_LOG_LEVELS = { off: 0, error: 1, info: 2, debug: 3 };
+var popLogLevel = POP_LOG_LEVELS.info;
+function setPopLogLevel(lv) {
+  popLogLevel = Object.prototype.hasOwnProperty.call(POP_LOG_LEVELS, lv) ? POP_LOG_LEVELS[lv] : POP_LOG_LEVELS.info;
+}
+function popDbg(scope, msg) {
+  if (popLogLevel < POP_LOG_LEVELS.debug) return;
+  console.log('[B站跳广告][POPUP][DEBUG][' + scope + '] ' + msg);
+}
+function popLog(scope, msg) {
+  if (popLogLevel < POP_LOG_LEVELS.info) return;
+  console.log('[B站跳广告][POPUP][INFO][' + scope + '] ' + msg);
+}
+function popWarn(scope, msg) {
+  if (popLogLevel < POP_LOG_LEVELS.error) return;
+  console.warn('[B站跳广告][POPUP][WARN][' + scope + '] ' + msg);
+}
+
+try {
+  if (chrome.storage && chrome.storage.onChanged) {
+    chrome.storage.onChanged.addListener(function (changes, areaName) {
+      if (areaName === 'sync' && changes && changes.logLevel) {
+        setPopLogLevel(changes.logLevel.newValue);
+        popDbg('日志', '弹窗日志级别已同步为 ' + changes.logLevel.newValue);
+      }
+    });
+  }
+} catch (e) {}
 
 function $(id) { return document.getElementById(id); }
 
@@ -18,10 +47,12 @@ function escapeHtml(s) {
   });
 }
 
-// ── 工作流状态 ─────────────────────────────────────────
-chrome.storage.sync.get(['workflowEnabled'], function (data) {
+// ── 工作流状态 & 日志级别 ──────────────────────────────
+chrome.storage.sync.get(['workflowEnabled', 'logLevel'], function (data) {
   if (chrome.runtime && chrome.runtime.lastError) return;
   data = data || {};
+  if (data.logLevel) setPopLogLevel(data.logLevel);
+  popDbg('初始化', 'workflowEnabled=' + !!data.workflowEnabled + ' logLevel=' + (data.logLevel || 'info'));
   var el = $('workflowStatus');
   if (!el) return;
   if (data.workflowEnabled) {
@@ -67,13 +98,15 @@ async function extract(lan) {
       throw new Error('请先打开一个 B 站视频页面');
     }
 
+    popDbg('字幕', '向标签页 tabId=' + tab.id + ' 请求提取字幕 lan=' + (lan || '默认'));
     var resp = await sendToTab(tab.id, { type: 'BSK_GET_SUBS', lan: lan || '' });
 
     // content script 尚未注入（刚安装/刚更新扩展）：补注入后重试一次
     if (!resp.ok && resp.error === 'norecv') {
+      popDbg('字幕', '页面未响应，尝试补注入 stats_shared.js + content.js');
       try {
         await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['stats_shared.js', 'content.js'] });
-      } catch (e) { /* 忽略，下面统一提示 */ }
+      } catch (e) { popWarn('字幕', '补注入脚本失败: ' + ((e && e.message) || e)); }
       resp = await sendToTab(tab.id, { type: 'BSK_GET_SUBS', lan: lan || '' });
       if (!resp.ok && resp.error === 'norecv') {
         throw new Error('无法连接页面，请刷新视频页（F5）后重试');
@@ -84,9 +117,11 @@ async function extract(lan) {
 
     state.data = resp;
     state.lan = resp.lan;
+    popLog('字幕', '提取成功: ' + (resp.source || '字幕') + ' (' + (resp.count || 0) + ' 条, lan=' + (resp.lan || '') + ')');
     render();
     $('tip').textContent = '切换标签查看两种版本，点复制即可粘贴使用';
   } catch (e) {
+    popWarn('字幕', '提取失败: ' + ((e && e.message) || e));
     $('tip').textContent = '❌ ' + (e.message || e);
     $('result').classList.add('hide');
   } finally {

@@ -52,6 +52,7 @@
 
     { re: /gpt-4\.1-nano/i,                                inputPerM: 0.72,  cachePerM: 0.18, outputPerM: 2.88 },
     { re: /gpt-4\.1-mini/i,                                inputPerM: 2.88,  cachePerM: 0.72, outputPerM: 11.52 },
+    { re: /gpt-4\.1(?!-mini|-nano)/i,                      inputPerM: 14.4,  cachePerM: 3.6,  outputPerM: 57.6 },
     { re: /gpt-4o-mini/i,                                  inputPerM: 1.08,  cachePerM: 0.54, outputPerM: 4.32 },
     { re: /gpt-4o(?!-mini)/i,                              inputPerM: 18.0,  cachePerM: 9.0,  outputPerM: 72.0 },
     { re: /claude.*haiku/i,                                inputPerM: 5.8,   cachePerM: 0.58, outputPerM: 28.8 },
@@ -106,6 +107,65 @@
     var n = Number(raw);
     if (!isFinite(n) || n < 0) return -1;
     return Math.round(n * 10000) / 10000;
+  }
+
+  function normalizeAsrDailyFreeMin(raw, defaultMin) {
+    var fallback = (typeof defaultMin === 'number' && isFinite(defaultMin) && defaultMin >= 0) ? Math.round(defaultMin) : 120;
+    if (raw === undefined || raw === null || raw === '') return fallback;
+    var n = parseInt(raw, 10);
+    if (!isFinite(n)) return fallback;
+    return Math.max(0, Math.min(1440, n));
+  }
+
+  // 按每日免费额度（分钟）重算单日 ASR 各模型的免费/计费拆分：
+  // 本地 ASR 始终全额免费；云端 ASR 按供应商维度，每日先消耗免费额度，仅超出部分计费。
+  // 当 cloudFreeMin 为 null/undefined 时，保留记录中原有的 freeSec/paidSec。
+  function resolveAsrDayEntries(dayBucket, cloudFreeMin) {
+    var out = {};
+    if (!dayBucket || typeof dayBucket !== 'object') return out;
+    var hasQuotaParam = cloudFreeMin !== undefined && cloudFreeMin !== null && isFinite(Number(cloudFreeMin)) && Number(cloudFreeMin) >= 0;
+    var freeLimitSec = hasQuotaParam ? Math.round(Math.max(0, Math.min(1440, Number(cloudFreeMin))) * 60) : null;
+    var provGroups = {};
+
+    Object.keys(dayBucket).forEach(function (mk) {
+      var it = dayBucket[mk];
+      if (!it || typeof it !== 'object') return;
+      var isLoc = !!it.isLocal || it.provider === 'local';
+      var totalSec = Math.max(0, Math.round(Number(it.totalSec) || ((Number(it.freeSec) || 0) + (Number(it.paidSec) || 0))));
+      var clone = {
+        provider: String(it.provider || 'unknown'),
+        model: String(it.model || '默认模型'),
+        isLocal: isLoc,
+        calls: Math.max(0, parseInt(it.calls, 10) || 0),
+        totalSec: totalSec,
+        freeSec: isLoc ? totalSec : Math.max(0, Math.round(Number(it.freeSec) || 0)),
+        paidSec: isLoc ? 0 : Math.max(0, Math.round(Number(it.paidSec) || 0)),
+        bytes: Math.max(0, Math.round(Number(it.bytes) || 0))
+      };
+      out[mk] = clone;
+      if (hasQuotaParam && !isLoc) {
+        var pKey = clone.provider.toLowerCase();
+        if (!provGroups[pKey]) provGroups[pKey] = [];
+        provGroups[pKey].push(mk);
+      }
+    });
+
+    if (hasQuotaParam) {
+      Object.keys(provGroups).forEach(function (pKey) {
+        var mks = provGroups[pKey].sort();
+        var remain = freeLimitSec;
+        mks.forEach(function (mk) {
+          var item = out[mk];
+          var f = Math.min(item.totalSec, remain);
+          var p = Math.max(0, item.totalSec - f);
+          remain = Math.max(0, remain - f);
+          item.freeSec = f;
+          item.paidSec = p;
+        });
+      });
+    }
+
+    return out;
   }
 
   function pruneLlmStatsStore(rawStore, baseDate) {
@@ -261,7 +321,7 @@
     return (paidSec / 3600) * price.pricePerHour;
   }
 
-  function computeDayCostSummary(llmStore, llmPricing, asrStore, asrPricing, dateKey) {
+  function computeDayCostSummary(llmStore, llmPricing, asrStore, asrPricing, dateKey, cloudFreeMin) {
     var dk = DATE_KEY_RE.test(String(dateKey || '')) ? String(dateKey) : getLocalDateKey();
     var llmCost = 0;
     var asrCost = 0;
@@ -280,17 +340,16 @@
       });
     }
 
-    var asrDay = asrStore && asrStore.days && asrStore.days[dk];
-    if (asrDay && typeof asrDay === 'object') {
-      Object.keys(asrDay).forEach(function (mk) {
-        var it = asrDay[mk];
-        if (!it) return;
-        var price = resolveAsrPrice(it.provider, it.model, it.isLocal, asrPricing);
-        var c = calcAsrCost(it, price);
-        if (c === null) asrUnpriced++;
-        else asrCost += c;
-      });
-    }
+    var asrDayRaw = asrStore && asrStore.days && asrStore.days[dk];
+    var asrDay = resolveAsrDayEntries(asrDayRaw, cloudFreeMin);
+    Object.keys(asrDay).forEach(function (mk) {
+      var it = asrDay[mk];
+      if (!it) return;
+      var price = resolveAsrPrice(it.provider, it.model, it.isLocal, asrPricing);
+      var c = calcAsrCost(it, price);
+      if (c === null) asrUnpriced++;
+      else asrCost += c;
+    });
 
     return {
       dateKey: dk,
@@ -331,8 +390,10 @@
     getDateKeyDaysAgo:    getDateKeyDaysAgo,
     isLocalEndpointUrl:   isLocalEndpointUrl,
     buildModelKey:        buildModelKey,
-    normalizeDailyCostLimit: normalizeDailyCostLimit,
-    pruneLlmStatsStore:   pruneLlmStatsStore,
+    normalizeDailyCostLimit:  normalizeDailyCostLimit,
+    normalizeAsrDailyFreeMin: normalizeAsrDailyFreeMin,
+    resolveAsrDayEntries:     resolveAsrDayEntries,
+    pruneLlmStatsStore:       pruneLlmStatsStore,
     pruneAsrStatsStore:   pruneAsrStatsStore,
     resolveLlmPrice:      resolveLlmPrice,
     calcLlmCost:          calcLlmCost,

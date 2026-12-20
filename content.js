@@ -1,4 +1,4 @@
-// B站跳广告插件 content.js v12.0
+// B站跳广告插件 content.js v12.1
 (function () {
   'use strict';
 
@@ -47,11 +47,16 @@
     if (chrome.storage && chrome.storage.onChanged) {
       chrome.storage.onChanged.addListener(function (changes, areaName) {
         if (areaName === 'sync' && changes && changes.logLevel) {
-          setLogLevel(changes.logLevel.newValue);
+          var nvLog = changes.logLevel.newValue;
+          setLogLevel(nvLog);
+          dbg('日志', '日志级别已同步为 ' + nvLog);
         }
         if (areaName === 'local' && changes && changes[CACHE_STORAGE_KEY]) {
           var nv = changes[CACHE_STORAGE_KEY].newValue;
-          if (!nv || !Object.keys(nv).length) lastApplied = {};
+          if (!nv || !Object.keys(nv).length) {
+            lastApplied = {};
+            dbg('缓存', '检测到 3 天分析缓存已清空，已重置本页防抖状态');
+          }
         }
       });
     }
@@ -358,10 +363,12 @@
   }
 
   function adjustSponsorSkipCount(delta) {
+    dbg('统计', '调整 SponsorBlock 有效跳过计数 delta=' + delta);
     return adjustLocalCounter(SB_SKIP_COUNT_KEY, delta);
   }
 
   function adjustSponsorSubmitCount(delta) {
+    dbg('统计', '调整 SponsorBlock 提交计数 delta=' + delta);
     return adjustLocalCounter(SB_SUBMIT_COUNT_KEY, delta);
   }
 
@@ -482,10 +489,11 @@
     return _llmStatsQueue;
   }
 
-  function recordAsrUsage(provider, model, isLocal, durationSec, isFreeQuota, bytes) {
+  function recordAsrUsage(provider, model, isLocal, durationSec, cloudFreeMin, bytes) {
     var dur = Math.max(0, Math.round(Number(durationSec) || 0));
     var bLen = Math.max(0, Math.round(Number(bytes) || 0));
     var mName = String(model || '').trim() || '默认模型';
+    var freeLimitSec = BSK.normalizeAsrDailyFreeMin(cloudFreeMin, 120) * 60;
     _asrStatsQueue = _asrStatsQueue.then(function () {
       return new Promise(function (resolve) {
         try {
@@ -495,13 +503,15 @@
             var store = BSK.pruneAsrStatsStore(res && res[ASR_STATS_KEY], nowDate).store;
             var dk = getLocalDateKey(nowDate);
             var mk = BSK.buildModelKey(provider, mName, '默认模型');
+            var entryIsLocal = !!isLocal || provider === 'local';
+            var usedCloudBefore = entryIsLocal ? 0 : BSK.getDayCloudAsrUsedSec(store, provider, dk);
             if (!store.days[dk]) store.days[dk] = {};
             var entry = store.days[dk][mk];
             if (!entry) {
               entry = {
                 provider: String(provider || 'unknown'),
                 model: mName,
-                isLocal: !!isLocal || provider === 'local',
+                isLocal: entryIsLocal,
                 calls: 0,
                 totalSec: 0,
                 freeSec: 0,
@@ -509,15 +519,21 @@
                 bytes: 0
               };
               store.days[dk][mk] = entry;
-            } else if (isLocal || provider === 'local') {
+            } else if (entryIsLocal) {
               entry.isLocal = true;
             }
             entry.calls += 1;
-            if (entry.isLocal || isFreeQuota) {
-              entry.freeSec += dur;
+            var freePart = 0;
+            var paidPart = 0;
+            if (entry.isLocal) {
+              freePart = dur;
             } else {
-              entry.paidSec += dur;
+              var remainFree = Math.max(0, freeLimitSec - usedCloudBefore);
+              freePart = Math.min(dur, remainFree);
+              paidPart = Math.max(0, dur - freePart);
             }
+            entry.freeSec += freePart;
+            entry.paidSec += paidPart;
             entry.totalSec = entry.freeSec + entry.paidSec;
             entry.bytes += bLen;
 
@@ -531,9 +547,10 @@
     return _asrStatsQueue;
   }
 
-  async function loadBudgetContext() {
+  async function loadBudgetContext(cfg) {
     await _llmStatsQueue;
     await _asrStatsQueue;
+    var cloudFreeMin = BSK.normalizeAsrDailyFreeMin(cfg && cfg.asrDailyFreeMin, 120);
     return new Promise(function (resolve) {
       var nowDate = new Date();
       var todayKey = getLocalDateKey(nowDate);
@@ -553,7 +570,7 @@
           var asrStore = BSK.pruneAsrStatsStore(res[ASR_STATS_KEY], nowDate).store;
           var llmPricing = (res[LLM_PRICING_KEY] && typeof res[LLM_PRICING_KEY] === 'object') ? res[LLM_PRICING_KEY] : {};
           var asrPricing = (res[ASR_PRICING_KEY] && typeof res[ASR_PRICING_KEY] === 'object') ? res[ASR_PRICING_KEY] : {};
-          var todaySummary = BSK.computeDayCostSummary(llmStore, llmPricing, asrStore, asrPricing, todayKey);
+          var todaySummary = BSK.computeDayCostSummary(llmStore, llmPricing, asrStore, asrPricing, todayKey, cloudFreeMin);
           resolve({
             todayKey: todayKey,
             llmStore: llmStore,
@@ -580,7 +597,7 @@
     var limit = BSK.normalizeDailyCostLimit(cfg && cfg.dailyCostLimitRmb);
     if (limit < 0) return { allowed: true };
 
-    var ctx = await loadBudgetContext();
+    var ctx = await loadBudgetContext(cfg);
     var price = BSK.resolveLlmPrice(provider, model, isLocal, ctx.llmPricing);
     // 免费本地或单价设为 0 的模型不受费用上限拦截
     if (price.known && price.inputPerM === 0 && price.outputPerM === 0) {
@@ -605,25 +622,35 @@
           shortStatus: '本次将超单日上限（¥' + limit + '），已跳过'
         };
       }
+      dbg('预算', 'LLM 预算通过: ' + provider + '/' + model + ' 今日 ¥' + todayCost.toFixed(4) + ' + 预估 ¥' + estCost.toFixed(4) + ' <= 上限 ¥' + limit);
     } else if (!price.known) {
       dbg('预算', '模型 ' + provider + '/' + model + ' 未配置单价，无法预估本次费用，仅按已记录费用校验单日上限');
+    } else {
+      dbg('预算', 'LLM 前置预算通过: 今日 ¥' + todayCost.toFixed(4) + ' / 上限 ¥' + limit);
     }
 
     return { allowed: true };
   }
 
   async function checkAsrQuotasAndBudget(cfg, asr, durationSec) {
-    if (asr.isLocal) return { allowed: true, useFreeQuota: true };
-
-    var ctx = await loadBudgetContext();
     var needSec = Math.max(0, Math.round(Number(durationSec) || 0));
+    if (asr.isLocal) {
+      dbg('预算', 'ASR 本地通道放行（免费不限额）dur=' + needSec + 's');
+      return { allowed: true, useFreeQuota: true, estFreeSec: needSec, estPaidSec: 0, freeMin: 0 };
+    }
 
-    // Gate A：云端 ASR 不额外扣费（开启后仅使用每日免费额度，超出即停止调用）
+    var ctx = await loadBudgetContext(cfg);
+    var freeMin = BSK.normalizeAsrDailyFreeMin(cfg && cfg.asrDailyFreeMin, 120);
+    var freeLimitSec = freeMin * 60;
+    var usedSec = BSK.getDayCloudAsrUsedSec(ctx.asrStore, asr.provider, ctx.todayKey);
+    var remainFreeSec = Math.max(0, freeLimitSec - usedSec);
+    var estFreeSec = Math.min(needSec, remainFreeSec);
+    var estPaidSec = Math.max(0, needSec - estFreeSec);
+    dbg('预算', 'ASR 额度评估: provider=' + asr.provider + ' 今日已用=' + (usedSec / 60).toFixed(1) + 'm / 免费额度=' + freeMin + 'm, 本次=' + (needSec / 60).toFixed(1) + 'm (免费' + (estFreeSec / 60).toFixed(1) + 'm + 计费' + (estPaidSec / 60).toFixed(1) + 'm), freeOnly=' + !!(cfg && cfg.asrFreeOnly === true));
+
+    // Gate A：云端 ASR 不额外扣费（开启后超出每日免费额度即停止调用）
     if (cfg && cfg.asrFreeOnly === true) {
-      var freeMin = Math.max(1, Math.min(1440, parseInt(cfg.asrDailyFreeMin, 10) || 120));
-      var freeLimitSec = freeMin * 60;
-      var usedSec = BSK.getDayCloudAsrUsedSec(ctx.asrStore, asr.provider, ctx.todayKey);
-      var exceeds = needSec > 0 ? (usedSec + needSec > freeLimitSec) : (usedSec >= freeLimitSec);
+      var exceeds = needSec > 0 ? (estPaidSec > 0) : (remainFreeSec <= 0);
       if (exceeds) {
         return {
           allowed: false,
@@ -632,16 +659,21 @@
           shortStatus: '今日云端免费 ASR 额度不足，已跳过'
         };
       }
-      return { allowed: true, useFreeQuota: true };
+      return { allowed: true, useFreeQuota: true, estFreeSec: estFreeSec, estPaidSec: 0, freeMin: freeMin };
     }
 
-    // Gate B：统一单日总费用上限（仅限制会产生费用的云端 ASR）
+    // 即使未开启「不额外扣费」，只要本次时长完全落在每日免费额度内，也记 ¥0 且不受单日费用上限拦截
+    if ((needSec > 0 && estPaidSec === 0) || (needSec === 0 && remainFreeSec > 0)) {
+      return { allowed: true, useFreeQuota: true, estFreeSec: estFreeSec, estPaidSec: 0, freeMin: freeMin };
+    }
+
+    // Gate B：统一单日总费用上限（仅针对超出每日免费额度的计费部分 estPaidSec）
     var limit = BSK.normalizeDailyCostLimit(cfg && cfg.dailyCostLimitRmb);
-    if (limit < 0) return { allowed: true, useFreeQuota: false };
+    if (limit < 0) return { allowed: true, useFreeQuota: estFreeSec > 0, estFreeSec: estFreeSec, estPaidSec: estPaidSec, freeMin: freeMin };
 
     var price = BSK.resolveAsrPrice(asr.provider, asr.model || '默认模型', false, ctx.asrPricing);
     if (price.known && price.pricePerHour === 0) {
-      return { allowed: true, useFreeQuota: false };
+      return { allowed: true, useFreeQuota: estFreeSec > 0, estFreeSec: estFreeSec, estPaidSec: estPaidSec, freeMin: freeMin };
     }
 
     var todayCost = ctx.todaySummary.totalCost;
@@ -653,12 +685,12 @@
       };
     }
 
-    if (price.known && needSec > 0) {
-      var estCost = (needSec / 3600) * price.pricePerHour;
+    if (price.known && estPaidSec > 0) {
+      var estCost = (estPaidSec / 3600) * price.pricePerHour;
       if (estCost > 0 && todayCost + estCost > limit + 1e-9) {
         return {
           allowed: false,
-          reason: '本次 ' + asr.label + ' 预估费用 ¥' + estCost.toFixed(4) + ' 将超出单日上限（今日已用 ¥' + todayCost.toFixed(4) + ' / 上限 ¥' + limit + '），已跳过',
+          reason: '本次 ' + asr.label + ' 超出免费额度部分（' + (estPaidSec / 60).toFixed(1) + ' 分钟）预估费用 ¥' + estCost.toFixed(4) + ' 将超出单日上限（今日已用 ¥' + todayCost.toFixed(4) + ' / 上限 ¥' + limit + '），已跳过',
           shortStatus: '本次 ASR 将超单日上限（¥' + limit + '）'
         };
       }
@@ -666,7 +698,7 @@
       dbg('预算', 'ASR 模型 ' + asr.provider + '/' + (asr.model || '默认模型') + ' 未配置单价，无法预估本次费用');
     }
 
-    return { allowed: true, useFreeQuota: false };
+    return { allowed: true, useFreeQuota: estFreeSec > 0, estFreeSec: estFreeSec, estPaidSec: estPaidSec, freeMin: freeMin };
   }
 
   function estimateTokensFromText(text) {
@@ -735,6 +767,7 @@
   function recordLlmSkipDelta(provider, model, dateKey, delta, isLocal) {
     var d = parseInt(delta, 10) || 0;
     if (!d) return Promise.resolve();
+    dbg('统计', '记录 LLM 跳过变更 ' + provider + '/' + model + ' date=' + (dateKey || getLocalDateKey()) + ' delta=' + (d > 0 ? '+' + d : d));
     return updateLlmStatsEntry(dateKey || getLocalDateKey(), provider, model, isLocal, d > 0, function (entry) {
       entry.skips = Math.max(0, entry.skips + d);
     });
@@ -1218,10 +1251,12 @@
         try {
           var vid = getVid();
           if (!vid) throw new Error('当前页面不是 B 站视频页');
+          dbg('字幕', '收到弹窗字幕提取请求 vid=' + vid.key + ' lan=' + (msg.lan || '默认'));
 
           var info = await getInfo(vid);
           var page = resolvePageInfo(info);
           var bundle = await loadSubtitleBundle(info.aid, page.cid, msg.lan);
+          dbg('字幕', '弹窗字幕返回: ' + bundle.source + ' (' + bundle.count + ' 条)');
 
           sendResponse({
             ok: true,
@@ -1237,6 +1272,7 @@
             list: bundle.list
           });
         } catch (e) {
+          dbg('字幕', '弹窗字幕提取失败: ' + ((e && e.message) || e));
           sendResponse({ ok: false, error: e.message || String(e) });
         }
       })();
@@ -1447,6 +1483,7 @@
 
   function saveResultCache(k, result, meta) {
     meta = meta || {};
+    dbg('缓存', '写入 3 天缓存 key=' + k + ' source=' + (meta.source || 'llm') + ' has_ad=' + !!(result && result.has_ad));
     return setCache(k, {
       ts: Date.now(),
       result: result,
@@ -1697,7 +1734,9 @@
       if (watchedMs >= targetMs) break;
       await sleep(400);
     }
-    return !(runCtx && runCtx.isStale());
+    var ok = !(runCtx && runCtx.isStale());
+    if (ok) dbg('流程', '播放意图已确认（累计前景播放 ' + (watchedMs / 1000).toFixed(1) + ' 秒）');
+    return ok;
   }
 
   // ── SponsorBlock 兼容服务端（自定义地址 · 查询 & 手动提交）──
@@ -1724,6 +1763,7 @@
       var url = serverBase + '/api/skipSegments/' + prefix
         + '?categories=' + encodeURIComponent('["sponsor"]')
         + '&actionTypes=' + encodeURIComponent('["skip"]');
+      dbg('空降', '查询 SponsorBlock: server=' + serverBase + ' bvid=' + bvid + ' prefix=' + prefix);
 
       var res = await getViaBackground(url, { Accept: 'application/json' }, 6000, runCtx && runCtx.signal);
       if (runCtx && runCtx.isStale()) return null;
@@ -1826,7 +1866,7 @@
       var payload = {
         videoID: bvid,
         userID: userId,
-        userAgent: 'bilibili_ad_skip/1.7.0',
+        userAgent: 'bilibili_ad_skip/1.7.1',
         videoDuration: liveDuration,
         segments: [{
           segment: [localMon.start, localMon.end],
@@ -1838,6 +1878,7 @@
       if (cid) payload.cid = String(cid);
 
       var endpoint = localMon.sbServer + '/api/skipSegments';
+      dbg('空降', '提交空降坐标: ' + endpoint + ' bvid=' + bvid + ' [' + localMon.start + 's ~ ' + localMon.end + 's]');
       var res = await fetchViaBackground(
         endpoint,
         { 'Content-Type': 'application/json', Accept: 'application/json' },
@@ -2267,6 +2308,7 @@
     if (!asrGate.allowed) {
       throw makeBudgetBlockedError(asrGate.reason, asrGate.shortStatus);
     }
+    dbg('ASR', '开始音频转写: provider=' + asr.provider + ' model=' + (asr.model || '默认') + ' duration=' + duration + 's');
 
     showStatus('🎵 获取纯音频流...');
     var streamInfo = await getAudioStreamInfo(bvid, aid, cid, runCtx);
@@ -2321,8 +2363,9 @@
     } catch (e) {}
     var lastSegEnd = body.length ? Math.ceil(Number(body[body.length - 1].to || body[body.length - 1].from) || 0) : 0;
     var actualSec = reportedDur || Math.round(Number(duration) || 0) || lastSegEnd;
-    recordAsrUsage(asr.provider, asr.model || '默认模型', asr.isLocal, actualSec, asrGate.useFreeQuota, audioBytes.byteLength);
-    dbg('统计', '记录 ASR 用量 ' + asr.provider + '/' + (asr.model || '默认模型') + ' dur=' + actualSec + 's ' + (asr.isLocal ? '[本地免费]' : (asrGate.useFreeQuota ? '[免费额度]' : '[计费]')));
+    recordAsrUsage(asr.provider, asr.model || '默认模型', asr.isLocal, actualSec, cfg.asrDailyFreeMin, audioBytes.byteLength);
+    var asrTag = asr.isLocal ? '[本地免费]' : (asrGate.estPaidSec === 0 ? '[免费额度]' : (asrGate.estFreeSec > 0 ? '[部分免费/超额计费]' : '[计费]'));
+    dbg('统计', '记录 ASR 用量 ' + asr.provider + '/' + (asr.model || '默认模型') + ' dur=' + actualSec + 's ' + asrTag);
     dbg('ASR', asr.label + ' 转写完成: ' + body.length + ' 段，' + timed.length + ' 字');
     return { source: asr.label, count: body.length, timed: timed };
   }
@@ -2558,6 +2601,7 @@
         if (runCtx && runCtx.isStale()) throw makeCancelledError();
       }
       try {
+        var tReq = Date.now();
         var resp = await fetchLLMOnce(endpoint, apiKey, body, timeoutMs, apiFormat, runCtx && runCtx.signal, isCustom);
         var usage = extractLLMUsage(resp.rawUsage, apiFormat, systemPrompt + '\n' + userMsg, resp.content);
         recordLlmCallUsage(provider, model, isLocalLlm, usage);
@@ -2565,7 +2609,10 @@
         if (runCtx && runCtx.isStale()) throw makeCancelledError();
         if (resp.content) {
           var parsed = parseLLMOutput(resp.content);
-          if (parsed) return parsed;
+          if (parsed) {
+            dbg('LLM', '响应解析成功 (' + (Date.now() - tReq) + 'ms, finish=' + (resp.finishReason || 'ok') + ') -> ' + JSON.stringify(parsed));
+            return parsed;
+          }
           if (resp.finishReason === 'length') {
             body.max_tokens = Math.min((body.max_tokens || 512) * 2, 8192);
             lastErr = new Error('LLM 输出被截断且 JSON 不完整（finish_reason=length），max_tokens 已提升到 ' + body.max_tokens);
@@ -2751,6 +2798,7 @@
     var pinnedSignal = await pinnedPromise;
     if (runCtx && runCtx.isStale()) return;
     var llmExtraHint = (needPinnedForLLM && pinnedSignal && pinnedSignal.llmHint) ? pinnedSignal.llmHint : '';
+    if (llmExtraHint) dbg('置顶', '已附带 UP 主置顶评论/简介线索给 LLM（' + llmExtraHint.length + ' 字）');
 
     if (subBundle && subBundle.timed) {
       await analyzeTimedTranscript(cfg, subBundle.timed, title, vid.key, cacheKey, '字幕/' + subBundle.source, runCtx, llmExtraHint, llmMeta);
@@ -2866,6 +2914,7 @@
       var cfg = await loadSyncConfig(ALL_SYNC_KEYS);
       if (runCtx.isStale()) return;
       if (cfg.logLevel) setLogLevel(cfg.logLevel);
+      dbg('流程', '触发分析 trigger=' + (trigger || '未知') + ' key=' + cacheKey + ' logLevel=' + (cfg.logLevel || 'info'));
       if (!cfg.workflowEnabled) { dbg('流程', '工作流未启用'); return; }
 
       var autoSkip = cfg.autoSkip === true;
