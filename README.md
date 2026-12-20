@@ -70,3 +70,7 @@ bilibili_ad_skip/
 - 扩展仅在 `https://www.bilibili.com/video/*` 页面运行，所有 API Key 与配置仅保存在浏览器本地（`chrome.storage.sync` / `local`）。
 - 默认不连接任何第三方跳过数据库；仅当你主动开启 **SponsorBlock 兼容服务端**并填写自定义地址后，扩展才会使用当前视频 BV 号的 SHA-256 哈希前 4 位向该地址进行匿名查询，且仅在你手动点击弹窗内「提交空降坐标」按钮时才上报对应片段。
 - 除向你自行配置的 LLM / ASR 接口发送视频标题、字幕/纯音频及置顶评论线索用于广告检测外，不会收集或上传任何用户数据。
+
+## 开源协议
+
+本项目采用 [GNU General Public License v3.0 (GPL-3.0)](LICENSE) 协议开源。
