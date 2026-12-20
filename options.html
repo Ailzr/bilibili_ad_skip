@@ -7,289 +7,766 @@
   <style>
     *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
     :root{
-      --bg:#0d1117;--sur:#161b22;--bdr:#30363d;--hl:#00a1d6;
+      --bg:#0d1117;--sur:#161b22;--sur2:#1c2128;--bdr:#30363d;--bdr2:#21262d;
       --tx:#e6edf3;--mu:#8b949e;--ac:#00a1d6;--ac2:#0066cc;
-      --red:#f85149;--grn:#3fb950;
+      --red:#f85149;--grn:#3fb950;--warn:#d29922;
     }
-    body{font-family:'PingFang SC','Microsoft YaHei',sans-serif;background:var(--bg);color:var(--tx);min-height:100vh;padding:36px 20px}
-    .page{max-width:700px;margin:0 auto}
-    .hd{display:flex;align-items:center;gap:14px;margin-bottom:32px}
-    .logo{width:48px;height:48px;border-radius:14px;overflow:hidden;flex-shrink:0;box-shadow:0 4px 16px rgba(0,161,214,.35)}
+    html,body{min-height:100vh}
+    body{
+      font-family:'PingFang SC','Microsoft YaHei',system-ui,-apple-system,sans-serif;
+      background:var(--bg);color:var(--tx);
+      padding:24px 20px 36px;
+    }
+
+    /* ── 双栏工作台布局 ───────────────────────────────── */
+    .shell{
+      max-width:1020px;margin:0 auto;
+      display:grid;grid-template-columns:236px minmax(0,1fr);gap:20px;
+      align-items:start;
+    }
+    .sidebar{
+      position:sticky;top:24px;
+      background:var(--sur);border:1px solid var(--bdr);border-radius:14px;
+      padding:18px 14px 16px;
+      display:flex;flex-direction:column;gap:14px;
+    }
+    .brand{display:flex;align-items:center;gap:11px;padding:2px 4px 12px;border-bottom:1px solid var(--bdr2)}
+    .logo{width:40px;height:40px;border-radius:11px;overflow:hidden;flex-shrink:0;box-shadow:0 4px 14px rgba(0,161,214,.3)}
     .logo img{width:100%;height:100%;display:block}
-    .hd h1{font-size:20px;font-weight:600}
-    .hd p{font-size:13px;color:var(--mu);margin-top:3px}
-    .card{background:var(--sur);border:1px solid var(--bdr);border-radius:12px;padding:24px;margin-bottom:18px}
-    .ctitle{font-size:12px;font-weight:600;color:var(--mu);text-transform:uppercase;letter-spacing:.08em;margin-bottom:16px;display:flex;align-items:center;gap:7px}
-    .trow{display:flex;align-items:center;justify-content:space-between;margin-bottom:18px;padding-bottom:18px;border-bottom:1px solid var(--bdr)}
-    .trow:last-child{margin-bottom:0;padding-bottom:0;border-bottom:none}
-    .trow .lbl{font-size:14px;font-weight:500}
-    .trow .sub{font-size:12px;color:var(--mu);margin-top:3px}
-    .sw{position:relative;width:44px;height:24px;flex-shrink:0}
+    .brand-title{display:flex;align-items:center;gap:6px}
+    .brand-title h1{font-size:15px;font-weight:600;line-height:1.2}
+    .ver{font-size:10px;font-weight:600;color:var(--ac);background:rgba(0,161,214,.14);border:1px solid rgba(0,161,214,.28);padding:1px 6px;border-radius:99px}
+    .brand-sub{font-size:11px;color:var(--mu);margin-top:3px}
+
+    .nav{display:flex;flex-direction:column;gap:5px}
+    .nav-btn{
+      width:100%;display:flex;align-items:center;justify-content:space-between;gap:8px;
+      padding:10px 11px;border-radius:9px;border:1px solid transparent;
+      background:transparent;color:var(--mu);font-family:inherit;font-size:13px;font-weight:500;
+      cursor:pointer;text-align:left;transition:all .15s;
+    }
+    .nav-btn:hover{background:rgba(255,255,255,.04);color:var(--tx)}
+    .nav-btn.active{
+      background:rgba(0,161,214,.13);border-color:rgba(0,161,214,.38);color:var(--tx);
+    }
+    .nav-left{display:flex;align-items:center;gap:8px;min-width:0}
+    .nav-ico{font-size:14px;width:18px;text-align:center;flex-shrink:0}
+    .badge{
+      font-size:10px;font-weight:600;padding:2px 6px;border-radius:99px;
+      background:rgba(255,255,255,.06);color:var(--mu);white-space:nowrap;flex-shrink:0;
+    }
+    .badge.on{background:rgba(63,185,80,.15);color:var(--grn)}
+    .badge.ac{background:rgba(0,161,214,.16);color:var(--ac)}
+
+    .side-acts{
+      border-top:1px solid var(--bdr2);padding-top:14px;
+      display:flex;flex-direction:column;gap:8px;
+    }
+
+    /* ── 右侧内容区 ──────────────────────────────────── */
+    .main{min-width:0}
+    .panel{display:none}
+    .panel.active{display:block}
+    .panel-hd{margin-bottom:14px;padding:0 2px}
+    .panel-hd h2{font-size:18px;font-weight:600;display:flex;align-items:center;gap:8px}
+    .panel-hd p{font-size:12px;color:var(--mu);margin-top:4px;line-height:1.5}
+
+    .card{
+      background:var(--sur);border:1px solid var(--bdr);border-radius:12px;
+      padding:20px 22px;margin-bottom:14px;
+    }
+    .card:last-child{margin-bottom:0}
+    .ctitle{
+      font-size:12px;font-weight:600;color:var(--mu);text-transform:uppercase;
+      letter-spacing:.07em;margin-bottom:14px;display:flex;align-items:center;justify-content:space-between;gap:8px;
+    }
+    .ctitle-l{display:flex;align-items:center;gap:7px}
+
+    /* ── 开关行 & 网格 ───────────────────────────────── */
+    .trow{
+      display:flex;align-items:center;justify-content:space-between;gap:16px;
+      padding:13px 0;border-bottom:1px solid var(--bdr2);
+    }
+    .trow:first-of-type{padding-top:2px}
+    .trow:last-child{padding-bottom:0;border-bottom:none}
+    .trow .lbl{font-size:13.5px;font-weight:500;color:var(--tx)}
+    .trow .sub{font-size:12px;color:var(--mu);margin-top:3px;line-height:1.5}
+
+    .sw{position:relative;width:42px;height:23px;flex-shrink:0}
     .sw input{opacity:0;width:0;height:0}
-    .sl{position:absolute;inset:0;background:var(--bdr);border-radius:24px;cursor:pointer;transition:background .2s}
-    .sl::before{content:'';position:absolute;width:18px;height:18px;left:3px;top:3px;background:#fff;border-radius:50%;transition:transform .2s}
+    .sl{position:absolute;inset:0;background:var(--bdr);border-radius:23px;cursor:pointer;transition:background .2s}
+    .sl::before{content:'';position:absolute;width:17px;height:17px;left:3px;top:3px;background:#fff;border-radius:50%;transition:transform .2s}
     .sw input:checked+.sl{background:var(--ac)}
-    .sw input:checked+.sl::before{transform:translateX(20px)}
-    .ptabs{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:20px}
-    .ptab{padding:8px 18px;border-radius:8px;border:1px solid var(--bdr);font-size:13px;font-weight:500;cursor:pointer;background:transparent;color:var(--mu);transition:all .15s}
+    .sw input:checked+.sl::before{transform:translateX(19px)}
+
+    .grid-2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+    .subcard{
+      background:var(--bg);border:1px solid var(--bdr2);border-radius:10px;
+      padding:14px 15px;display:flex;flex-direction:column;gap:10px;
+    }
+    .subcard-hd{display:flex;align-items:center;justify-content:space-between;gap:10px}
+    .subcard-hd .lbl{font-size:13px;font-weight:600;color:var(--tx)}
+    .inline-num{display:flex;align-items:center;gap:8px}
+    .inline-num input[type=number]{width:92px;text-align:center}
+    .unit{font-size:12px;color:var(--mu)}
+    .chips{display:flex;flex-wrap:wrap;gap:6px}
+    .chip{
+      padding:3px 9px;border-radius:6px;border:1px solid var(--bdr);
+      background:transparent;color:var(--mu);font-size:11px;font-family:inherit;
+      cursor:pointer;transition:all .15s;
+    }
+    .chip:hover{border-color:var(--ac);color:var(--ac)}
+    .chip.active{background:rgba(0,161,214,.14);border-color:var(--ac);color:var(--ac)}
+    .dimmed{opacity:.48;pointer-events:none}
+
+    /* ── 表单与标签页 ────────────────────────────────── */
+    .ptabs,.ftabs{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px}
+    .ptab{
+      padding:7px 15px;border-radius:8px;border:1px solid var(--bdr);
+      font-size:12.5px;font-weight:500;cursor:pointer;background:transparent;color:var(--mu);
+      font-family:inherit;transition:all .15s;
+    }
     .ptab:hover{border-color:var(--ac);color:var(--ac)}
     .ptab.active{background:rgba(0,161,214,.15);border-color:var(--ac);color:var(--ac)}
-    .ftabs{display:flex;gap:8px}
-    .ftab{padding:6px 14px;border-radius:7px;border:1px solid var(--bdr);font-size:12px;font-weight:500;cursor:pointer;background:transparent;color:var(--mu);transition:all .15s}
+    .ftab{
+      padding:6px 13px;border-radius:7px;border:1px solid var(--bdr);
+      font-size:12px;font-weight:500;cursor:pointer;background:transparent;color:var(--mu);
+      font-family:inherit;transition:all .15s;
+    }
     .ftab:hover{border-color:var(--ac);color:var(--ac)}
     .ftab.active{background:rgba(0,161,214,.15);border-color:var(--ac);color:var(--ac)}
-    .field{margin-bottom:18px}
+
+    .field{margin-bottom:14px}
     .field:last-child{margin-bottom:0}
-    .field label{display:block;font-size:13px;font-weight:500;color:var(--mu);margin-bottom:7px}
+    .field label{display:block;font-size:12.5px;font-weight:500;color:var(--mu);margin-bottom:6px}
     .req{color:var(--red);margin-left:3px}
-    input[type=password],input[type=text],textarea{width:100%;background:var(--bg);border:1px solid var(--bdr);border-radius:8px;color:var(--tx);font-family:inherit;font-size:13px;padding:10px 12px;outline:none;transition:border-color .15s;resize:vertical}
-    input[type=password]:focus,input[type=text]:focus,textarea:focus{border-color:var(--hl);box-shadow:0 0 0 3px rgba(0,161,214,.12)}
-    textarea{min-height:90px;line-height:1.6}
-    .hint{font-size:11px;color:var(--mu);margin-top:6px;line-height:1.6}
+    input[type=password],input[type=text],input[type=number],select,textarea{
+      width:100%;background:var(--bg);border:1px solid var(--bdr);border-radius:8px;
+      color:var(--tx);font-family:inherit;font-size:13px;padding:9px 11px;outline:none;
+      transition:border-color .15s;
+    }
+    textarea{resize:vertical;min-height:120px;line-height:1.65}
+    input:focus,select:focus,textarea:focus{border-color:var(--ac);box-shadow:0 0 0 3px rgba(0,161,214,.12)}
+    .hint{font-size:11.5px;color:var(--mu);margin-top:5px;line-height:1.6}
     .hint a{color:var(--ac);text-decoration:none}
     .hint a:hover{text-decoration:underline}
-    .hint code{background:rgba(255,255,255,.07);padding:1px 4px;border-radius:3px}
+    .hint code{background:rgba(255,255,255,.07);padding:1px 5px;border-radius:4px;font-size:11px}
     .hint.ok{color:var(--grn)}
-    .hint.warn{color:#d29922}
+    .hint.warn{color:var(--warn)}
     .hint.err{color:var(--red)}
+
+    .info-note{
+      background:rgba(0,161,214,.07);border:1px solid rgba(0,161,214,.24);border-radius:8px;
+      padding:10px 13px;font-size:12px;color:#8ad4ec;line-height:1.65;margin-bottom:14px;
+    }
+    .info-note code{background:rgba(255,255,255,.09);padding:1px 5px;border-radius:4px;font-size:11px;color:#cdefff}
+
+    /* ── 下拉组合框 ──────────────────────────────────── */
     .model-row{display:flex;gap:8px;align-items:stretch}
     .combo{position:relative;flex:1;min-width:0}
     .combo input{width:100%;padding-right:34px}
-    .combo-btn{position:absolute;right:1px;top:1px;bottom:1px;width:32px;border:none;background:transparent;color:var(--mu);cursor:pointer;border-radius:0 7px 7px 0;display:flex;align-items:center;justify-content:center}
-    .combo-btn::after{content:'';display:block;width:0;height:0;border-left:4px solid transparent;border-right:4px solid transparent;border-top:5px solid currentColor;transition:none}
+    .combo-btn{
+      position:absolute;right:1px;top:1px;bottom:1px;width:32px;border:none;
+      background:transparent;color:var(--mu);cursor:pointer;border-radius:0 7px 7px 0;
+      display:flex;align-items:center;justify-content:center;
+    }
+    .combo-btn::after{content:'';display:block;width:0;height:0;border-left:4px solid transparent;border-right:4px solid transparent;border-top:5px solid currentColor}
     .combo-btn:hover{color:var(--ac)}
-    .combo-menu{display:none;position:absolute;left:0;right:0;top:calc(100% + 4px);z-index:60;background:#161b22;border:1px solid var(--bdr);border-radius:8px;box-shadow:0 10px 28px rgba(0,0,0,.6);max-height:232px;overflow-y:auto}
+    .combo-menu{
+      display:none;position:absolute;left:0;right:0;top:calc(100% + 4px);z-index:60;
+      background:var(--sur);border:1px solid var(--bdr);border-radius:8px;
+      box-shadow:0 10px 28px rgba(0,0,0,.6);max-height:232px;overflow-y:auto;
+    }
     .combo-menu.open{display:block}
     .combo-item{display:flex;align-items:baseline;justify-content:space-between;gap:10px;padding:7px 11px;font-size:12px;cursor:pointer;color:var(--tx)}
     .combo-item:hover,.combo-item.active{background:rgba(0,161,214,.16)}
     .combo-item.sel{color:var(--ac)}
     .combo-item .nm{color:var(--mu);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
     .combo-empty{padding:9px 11px;font-size:12px;color:var(--mu)}
-    .btn-refresh{width:42px;flex-shrink:0;background:var(--sur);border:1px solid var(--bdr);border-radius:8px;color:var(--mu);font-size:15px;line-height:1;cursor:pointer;transition:all .15s;font-family:inherit}
+    .btn-refresh{
+      width:40px;flex-shrink:0;background:var(--sur2);border:1px solid var(--bdr);border-radius:8px;
+      color:var(--mu);font-size:15px;line-height:1;cursor:pointer;transition:all .15s;font-family:inherit;
+    }
     .btn-refresh:hover{border-color:var(--ac);color:var(--ac)}
     .btn-refresh:disabled{opacity:.5;cursor:default}
-    .sdiv{font-size:11px;color:var(--mu);font-weight:600;text-transform:uppercase;letter-spacing:.06em;margin:16px 0 12px;padding-bottom:6px;border-bottom:1px solid var(--bdr)}
+
+    /* ── 滑块与测试区 ────────────────────────────────── */
     .range-row{display:flex;align-items:center;gap:12px}
     .range-row input[type=range]{flex:1;accent-color:var(--ac);cursor:pointer}
-    .range-val{min-width:32px;text-align:center;font-size:14px;font-weight:700;color:var(--ac);background:rgba(0,161,214,.1);border-radius:6px;padding:2px 6px}
-    .acts{display:flex;gap:12px;margin-top:4px}
-    .btn{padding:10px 22px;border-radius:8px;font-size:13px;font-weight:600;border:none;cursor:pointer;transition:opacity .15s,transform .1s}
-    .btn:active{transform:scale(.97)}
+    .range-val{min-width:34px;text-align:center;font-size:13px;font-weight:700;color:var(--ac);background:rgba(0,161,214,.12);border-radius:6px;padding:2px 6px}
+    .collapse-box{
+      margin-top:12px;padding:12px 14px;border-radius:9px;
+      background:var(--bg);border:1px solid var(--bdr2);
+    }
+    .collapse-box.hide{display:none}
+    .stat-strip{
+      margin-top:10px;padding:9px 13px;border-radius:9px;
+      background:rgba(0,161,214,.06);border:1px solid rgba(0,161,214,.2);
+      display:flex;align-items:center;justify-content:space-between;gap:10px;
+    }
+    .stat-l{display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--mu)}
+    .stat-num{font-size:16px;font-weight:700;color:var(--ac);font-variant-numeric:tabular-nums}
+
+    .test-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+    .test-desc{font-size:12px;color:var(--mu);line-height:1.5}
+    .test-out{
+      margin-top:12px;padding:11px 13px;border-radius:8px;font-size:12px;line-height:1.65;
+      display:none;white-space:pre-wrap;word-break:break-word;font-family:ui-monospace,Consolas,monospace;
+    }
+    .test-out.ok{background:#0d2011;border:1px solid var(--grn);color:#8dce9a}
+    .test-out.err{background:#200d0d;border:1px solid var(--red);color:#f39c9c}
+
+    /* ── 按钮与提示 ──────────────────────────────────── */
+    .btn{
+      padding:9px 16px;border-radius:8px;font-size:13px;font-weight:600;border:none;
+      cursor:pointer;transition:opacity .15s,transform .1s,border-color .15s,color .15s;
+      font-family:inherit;display:inline-flex;align-items:center;justify-content:center;gap:6px;
+    }
+    .btn:active{transform:scale(.98)}
+    .btn:disabled{opacity:.55;cursor:default}
     .btn-p{background:linear-gradient(135deg,var(--ac),var(--ac2));color:#fff}
-    .btn-p:hover{opacity:.88}
-    .btn-s{background:var(--sur);border:1px solid var(--bdr);color:var(--tx)}
-    .btn-s:hover{border-color:var(--ac);color:var(--ac)}
-    #toast{position:fixed;bottom:24px;right:24px;padding:11px 18px;border-radius:10px;font-size:13px;font-weight:500;pointer-events:none;opacity:0;transform:translateY(8px);transition:opacity .25s,transform .25s;z-index:999}
+    .btn-p:hover:enabled{opacity:.9}
+    .btn-s{background:var(--sur2);border:1px solid var(--bdr);color:var(--tx)}
+    .btn-s:hover:enabled{border-color:var(--ac);color:var(--ac)}
+    .btn-sm{padding:5px 11px;font-size:11.5px;border-radius:7px}
+    .btn-block{width:100%}
+
+    #toast{
+      position:fixed;bottom:22px;right:22px;padding:10px 16px;border-radius:10px;
+      font-size:13px;font-weight:500;pointer-events:none;opacity:0;
+      transform:translateY(8px);transition:opacity .22s,transform .22s;z-index:999;
+    }
     #toast.show{opacity:1;transform:translateY(0)}
     #toast.success{background:#1a3a24;border:1px solid var(--grn);color:var(--grn)}
     #toast.error{background:#3a1a1a;border:1px solid var(--red);color:var(--red)}
     #toast.info{background:#1a2a3a;border:1px solid var(--ac);color:var(--ac)}
-    #testResult{margin-top:12px;padding:12px;border-radius:8px;font-size:12px;line-height:1.7;display:none;white-space:pre-wrap;word-break:break-word}
-    #testResult.ok{background:#0d2011;border:1px solid var(--grn);color:#8dce9a}
-    #testResult.err{background:#200d0d;border:1px solid var(--red);color:#e88}
-    .info-note{background:rgba(0,161,214,.07);border:1px solid rgba(0,161,214,.25);border-radius:8px;padding:10px 14px;font-size:12px;color:#7ecfe8;line-height:1.7;margin-bottom:16px}
+
+    /* ── 窄屏自适应 ──────────────────────────────────── */
+    @media (max-width:780px){
+      .shell{grid-template-columns:1fr;gap:14px}
+      .sidebar{position:static}
+      .nav{flex-direction:row;flex-wrap:wrap}
+      .nav-btn{flex:1 1 46%}
+      .side-acts{flex-direction:row}
+      .grid-2{grid-template-columns:1fr}
+    }
   </style>
 </head>
 <body>
-<div class="page">
+<div class="shell">
 
-  <div class="hd">
-    <div class="logo"><img src="icons/icon128.png" alt="B站跳广告"></div>
-    <div>
-      <h1>B站跳广告 · 设置</h1>
-      <p>配置 LLM 工作流，自动检测并跳过视频广告</p>
-    </div>
-  </div>
-
-  <!-- 工作流控制 -->
-  <div class="card">
-    <div class="ctitle"><span>⚡</span> 工作流控制</div>
-
-    <div class="trow">
+  <!-- 左侧导航栏 -->
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="logo"><img src="icons/icon128.png" alt="B站跳广告"></div>
       <div>
-        <div class="lbl">启用工作流</div>
-        <div class="sub">进入B站视频后自动用 LLM 分析是否含广告</div>
+        <div class="brand-title">
+          <h1>B站跳广告</h1>
+          <span class="ver">v1.6</span>
+        </div>
+        <div class="brand-sub">纯浏览器扩展 · 商单识别</div>
       </div>
-      <label class="sw"><input type="checkbox" id="workflowEnabled"><span class="sl"></span></label>
     </div>
 
-    <div class="trow">
-      <div>
-        <div class="lbl">自动跳过广告</div>
-        <div class="sub">检测到广告后自动跳过；关闭则在视频右下角弹出询问</div>
-      </div>
-      <label class="sw"><input type="checkbox" id="autoSkip"><span class="sl"></span></label>
-    </div>
+    <nav class="nav" id="sideNav">
+      <button type="button" class="nav-btn active" data-section="workflow">
+        <span class="nav-left"><span class="nav-ico">⚡</span><span>工作流与过滤</span></span>
+        <span class="badge" id="badgeWorkflow">未启用</span>
+      </button>
+      <button type="button" class="nav-btn" data-section="asr">
+        <span class="nav-left"><span class="nav-ico">🎙️</span><span>语音识别 ASR</span></span>
+        <span class="badge" id="badgeAsr">关闭</span>
+      </button>
+      <button type="button" class="nav-btn" data-section="llm">
+        <span class="nav-left"><span class="nav-ico">🤖</span><span>LLM 模型</span></span>
+        <span class="badge ac" id="badgeLlm">DeepSeek</span>
+      </button>
+      <button type="button" class="nav-btn" data-section="prompt">
+        <span class="nav-left"><span class="nav-ico">📝</span><span>提示词管理</span></span>
+        <span class="badge" id="badgePrompt">纯字幕</span>
+      </button>
+      <button type="button" class="nav-btn" data-section="dev">
+        <span class="nav-left"><span class="nav-ico">🛠️</span><span>开发者选项</span></span>
+        <span class="badge" id="badgeDev">常规</span>
+      </button>
+    </nav>
 
-    <div class="trow">
-      <div>
-        <div class="lbl">是否开启弹幕兜底模式</div>
-        <div class="sub">开启后，如果需要检测广告，但是没有字幕，则使用弹幕作为兜底方案。默认关闭，因为弹幕分析更耗费token</div>
-      </div>
-      <label class="sw"><input type="checkbox" id="danmakuFallback"><span class="sl"></span></label>
+    <div class="side-acts">
+      <button type="button" class="btn btn-p btn-block" id="saveBtn">💾 保存设置</button>
+      <button type="button" class="btn btn-s btn-block" id="resetBtn">↺ 恢复默认</button>
     </div>
+  </aside>
 
-    <div class="field" style="margin-top:18px">
-      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:7px">
-        <label style="margin-bottom:0">分析指令（System Prompt）<span id="promptModeTag" style="font-weight:400;color:var(--ac)">（纯字幕版）</span></label>
-        <button type="button" id="resetPromptBtn" style="background:transparent;border:1px solid var(--bdr);color:var(--mu);font-size:11px;padding:3px 9px;border-radius:6px;cursor:pointer">恢复当前版本默认</button>
-      </div>
-      <textarea id="llmPrompt" rows="10"></textarea>
-      <p class="hint" id="promptHint">当前编辑「纯字幕版」提示词（未开启弹幕兜底时使用，不含弹幕数据说明）。切换上方开关可分别查看与编辑两版提示词；必须要求返回 JSON 含 has_ad / start_time / end_time。</p>
-    </div>
+  <!-- 右侧分标签内容区 -->
+  <main class="main">
 
-    <div class="field">
-      <label>弹幕取样密度
-        <span style="font-weight:400">（仅无字幕时的弹幕兜底模式生效）</span>
-      </label>
-      <div class="range-row">
-        <input type="range" id="danmakuSampleSize" min="3" max="15" step="1" value="3">
-        <span class="range-val" id="sampleVal">3</span>
+    <!-- ══ Panel 1: 工作流与过滤 ══ -->
+    <section class="panel active" id="panel-workflow">
+      <div class="panel-hd">
+        <h2><span>⚡</span> 工作流与过滤</h2>
+        <p>控制广告检测的触发时机、零成本前置过滤与辅助线索，尽量减少无效调用</p>
       </div>
-      <p class="hint">
-        每个5秒时间段内最多取样的弹幕条数（3~15）。
-        <strong>值小</strong>省token但上下文少；<strong>值大</strong>分析更准确但消耗更多token。
-        "空降X:XX"和"谢谢xxx"等特征弹幕不受此限制，始终优先保留。
-      </p>
-    </div>
-  </div>
 
-  <!-- LLM 配置 -->
-  <div class="card">
-    <div class="ctitle"><span>🤖</span> LLM 配置</div>
-    <div class="info-note">
-      📌 <strong>有字幕</strong>：直接分析字幕文本，准确高效<br>
-      📌 <strong>无字幕</strong>：分析弹幕时间轴，作为兜底方案
-    </div>
-    <div class="ptabs">
-      <button class="ptab active" data-p="deepseek">DeepSeek</button>
-      <button class="ptab" data-p="qwen">阿里云百炼</button>
-      <button class="ptab" data-p="doubao">火山引擎</button>
-      <button class="ptab" data-p="custom">自定义接口</button>
-    </div>
-    <input type="hidden" id="llmProvider" value="deepseek">
-
-    <div id="sec-deepseek">
-      <div class="field">
-        <label>API Key <span class="req">*</span></label>
-        <input type="password" id="llmApiKey" placeholder="sk-xxxxxxxxxxxxxxxxxxxxxxxx">
-        <p class="hint">前往 <a href="https://platform.deepseek.com/api_keys" target="_blank">DeepSeek 控制台</a> 获取</p>
-      </div>
-      <div class="field">
-        <label>模型</label>
-        <div class="model-row">
-          <div class="combo">
-            <input type="text" id="modelDeepseek" placeholder="deepseek-flash" autocomplete="off" spellcheck="false">
-            <button type="button" class="combo-btn" data-provider="deepseek" aria-label="展开模型列表"></button>
-            <div class="combo-menu" id="menuDeepseek"></div>
+      <div class="card">
+        <div class="ctitle"><span class="ctitle-l">基础控制</span></div>
+        <div class="trow">
+          <div>
+            <div class="lbl">启用广告检测工作流</div>
+            <div class="sub">进入 B 站视频页后按下方规则自动检测商单片段</div>
           </div>
-          <button type="button" class="btn-refresh" id="refreshDeepseek" title="从 /models 拉取最新模型列表">↻</button>
+          <label class="sw"><input type="checkbox" id="workflowEnabled"><span class="sl"></span></label>
         </div>
-        <p class="hint" id="hintDeepseek">点右侧箭头选模型，也可直接输入。当前官方模型：<code>deepseek-flash</code>（V4.1-Flash）、<code>deepseek-v4-pro</code></p>
-      </div>
-    </div>
-
-    <div id="sec-qwen" style="display:none">
-      <div class="field">
-        <label>API Key <span class="req">*</span></label>
-        <input type="password" id="qwenApiKey" placeholder="sk-xxxxxxxxxxxxxxxxxxxxxxxx">
-        <p class="hint">前往 <a href="https://dashscope.console.aliyun.com/apiKey" target="_blank">阿里云百炼控制台</a> 获取</p>
-      </div>
-      <div class="sdiv">文字模型</div>
-      <div class="field">
-        <div class="model-row">
-          <div class="combo">
-            <input type="text" id="modelQwen" placeholder="qwen3.8-flash" autocomplete="off" spellcheck="false">
-            <button type="button" class="combo-btn" data-provider="qwen" aria-label="展开模型列表"></button>
-            <div class="combo-menu" id="menuQwen"></div>
+        <div class="trow">
+          <div>
+            <div class="lbl">自动跳过广告</div>
+            <div class="sub">开启后命中广告自动跳至片尾；关闭则在播放器右下角弹窗询问</div>
           </div>
-          <button type="button" class="btn-refresh" id="refreshQwen" title="从 /models 拉取最新模型列表">↻</button>
+          <label class="sw"><input type="checkbox" id="autoSkip"><span class="sl"></span></label>
         </div>
-        <p class="hint" id="hintQwen">点右侧箭头选模型，也可直接输入；列表由百炼 OpenAI 兼容接口的 <code>/models</code> 返回</p>
-      </div>
-    </div>
-
-    <div id="sec-doubao" style="display:none">
-      <div class="field">
-        <label>API Key <span class="req">*</span></label>
-        <input type="password" id="doubaoApiKey" placeholder="xxxxxxxxxxxxxxxxxxxxxxxx">
-        <p class="hint">前往 <a href="https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey" target="_blank">火山引擎方舟控制台</a> 获取<br>
-        ⚠️ 方舟 API Key 前面不需要加 "Bearer "，直接粘贴</p>
-      </div>
-      <div class="field">
-        <label>模型</label>
-        <div class="model-row">
-          <div class="combo">
-            <input type="text" id="modelDoubao" placeholder="doubao-seed-2-0-pro-260215" autocomplete="off" spellcheck="false">
-            <button type="button" class="combo-btn" data-provider="doubao" aria-label="展开模型列表"></button>
-            <div class="combo-menu" id="menuDoubao"></div>
+        <div class="trow">
+          <div>
+            <div class="lbl">启用 LLM 商单分析</div>
+            <div class="sub">关闭后可进入「仅 SponsorBlock」零成本模式（无需填写 LLM API Key）；关闭 LLM 时会自动关闭 ASR 语音转写，防止无效扣费</div>
           </div>
-          <button type="button" class="btn-refresh" id="refreshDoubao" title="从 /models 拉取最新模型列表">↻</button>
+          <label class="sw"><input type="checkbox" id="llmEnabled"><span class="sl"></span></label>
         </div>
-        <p class="hint" id="hintDoubao">点右侧箭头选模型，也可直接输入；列表由方舟 <code>/models</code> 按账号可见模型返回</p>
       </div>
-      <div class="field">
-        <label>API Endpoint（可选）</label>
-        <input type="text" id="doubaoEndpoint" placeholder="https://ark.cn-beijing.volces.com/api/v3/chat/completions">
-        <p class="hint">默认为火山引擎方舟北京节点，如有自定义接入点可修改（模型列表会按该地址的 <code>/models</code> 拉取）</p>
-      </div>
-    </div>
 
-    <div id="sec-custom" style="display:none">
-      <div class="field">
-        <label>接口格式</label>
-        <div class="ftabs">
-          <button type="button" class="ftab active" data-fmt="openai">OpenAI API</button>
-          <button type="button" class="ftab" data-fmt="anthropic">Anthropic API</button>
-        </div>
-        <input type="hidden" id="customApiFormat" value="openai">
-        <p class="hint" id="customFormatHint">使用 OpenAI 兼容格式（<code>Authorization: Bearer</code> + <code>/chat/completions</code>）</p>
-      </div>
-      <div class="field">
-        <label>API Endpoint <span class="req">*</span></label>
-        <input type="text" id="customEndpoint" placeholder="https://api.openai.com/v1" autocomplete="off" spellcheck="false">
-        <p class="hint" id="customEndpointHint">填写 Base URL（如 <code>https://api.openai.com/v1</code>）或完整地址（<code>.../chat/completions</code>），会自动补全路径</p>
-      </div>
-      <div class="field">
-        <label>API Key</label>
-        <input type="password" id="customApiKey" placeholder="sk-xxxxxxxxxxxxxxxxxxxxxxxx">
-        <p class="hint">如使用本地无鉴权服务（如 Ollama）可留空</p>
-      </div>
-      <div class="field">
-        <label>模型 <span class="req">*</span></label>
-        <div class="model-row">
-          <div class="combo">
-            <input type="text" id="modelCustom" placeholder="gpt-4o-mini / claude-sonnet-4-20250514" autocomplete="off" spellcheck="false">
-            <button type="button" class="combo-btn" data-provider="custom" aria-label="展开模型列表"></button>
-            <div class="combo-menu" id="menuCustom"></div>
+      <div class="card">
+        <div class="ctitle"><span class="ctitle-l">触发条件与省流过滤</span></div>
+        <div class="grid-2">
+          <div class="subcard">
+            <div class="subcard-hd">
+              <span class="lbl">播放意图等待时间</span>
+            </div>
+            <div class="inline-num">
+              <input type="number" id="playIntentDelaySec" min="0" max="120" step="1" value="6">
+              <span class="unit">秒（0 = 立即触发）</span>
+            </div>
+            <div class="chips" id="intentChips">
+              <button type="button" class="chip" data-sec="0">0s 立即</button>
+              <button type="button" class="chip" data-sec="6">6s 推荐</button>
+              <button type="button" class="chip" data-sec="8">8s</button>
+              <button type="button" class="chip" data-sec="15">15s</button>
+            </div>
+            <p class="hint">仅在标签页处于前景且视频实际播放累计满设定秒数后才发起分析，避免后台标签或点开即关消耗额度。</p>
           </div>
-          <button type="button" class="btn-refresh" id="refreshCustom" title="从 /models 拉取模型列表">↻</button>
+
+          <div class="subcard">
+            <div class="subcard-hd">
+              <span class="lbl">跳过短视频</span>
+              <label class="sw"><input type="checkbox" id="skipShortVideo"><span class="sl"></span></label>
+            </div>
+            <div class="inline-num" id="shortThresholdWrap">
+              <span class="unit">时长 ≤</span>
+              <input type="number" id="shortVideoMaxSec" min="10" max="3600" step="5" value="90">
+              <span class="unit">秒时不分析</span>
+            </div>
+            <p class="hint">默认关闭。开启后，短于设定秒数的视频将直接跳过检测，不再调用 ASR 或 LLM。</p>
+          </div>
         </div>
-        <p class="hint" id="hintCustom">可直接手动填写模型名，也可点右侧 ↻ 尝试从 <code>/models</code> 拉取列表</p>
       </div>
-    </div>
 
-    <div class="trow" style="border-top:1px solid var(--bdr);border-bottom:none;margin-top:6px;padding-top:18px;padding-bottom:0;margin-bottom:0">
-      <div>
-        <div class="lbl">开启思考模式</div>
-        <div class="sub">关闭时直接给结论，更快更省 token；开启后模型先推理再回答，疑难视频判断更准但更慢（DeepSeek / 阿里云百炼 / 火山引擎 / 自定义 Anthropic 生效）</div>
+      <div class="card">
+        <div class="ctitle"><span class="ctitle-l">零成本加速与辅助信号</span></div>
+        <div class="trow">
+          <div>
+            <div class="lbl">接入 SponsorBlock 兼容空降服务端</div>
+            <div class="sub">默认关闭。支持自定义社区维护节点或自建 <code>BilibiliSponsorBlock/server</code>，按 SHA-256 哈希前缀匿名查库；开启后 AI 跳过弹窗也会提供「提交空降坐标」手动贡献按钮</div>
+          </div>
+          <label class="sw"><input type="checkbox" id="sponsorBlockEnabled"><span class="sl"></span></label>
+        </div>
+
+        <div class="collapse-box hide" id="sponsorBlockBox" style="margin-top:0;margin-bottom:10px">
+          <div class="field" style="margin-bottom:0">
+            <label>SponsorBlock 兼容服务端地址 <span class="req">*</span></label>
+            <div class="combo">
+              <input type="text" id="sponsorBlockServer" placeholder="点右侧箭头选择社区节点，或手动输入地址" autocomplete="off" spellcheck="false">
+              <button type="button" class="combo-btn" id="sbServerBtn" aria-label="展开社区节点列表"></button>
+              <div class="combo-menu" id="menuSbServer"></div>
+            </div>
+            <p class="hint">可点右侧箭头选择社区节点，或手动填写任意兼容 SponsorBlock 协议的服务端地址（如自建 Docker 节点），会自动拼接 <code>/api/skipSegments</code>；仅在点击弹窗按钮时手动提交，绝不静默自动上报。</p>
+          </div>
+        </div>
+
+        <div class="grid-2" style="margin-top:0;margin-bottom:6px;gap:10px">
+          <div class="stat-strip" style="margin-top:0">
+            <div class="stat-l">
+              <span>⚡ 有效跳过</span>
+              <span class="stat-num" id="sbSkipCount">0</span>
+              <span class="unit">次</span>
+            </div>
+            <button type="button" class="btn btn-s btn-sm" id="resetSbCountBtn">清零</button>
+          </div>
+          <div class="stat-strip" style="margin-top:0">
+            <div class="stat-l">
+              <span>📤 提交空降</span>
+              <span class="stat-num" id="sbSubmitCount">0</span>
+              <span class="unit">次</span>
+            </div>
+            <button type="button" class="btn btn-s btn-sm" id="resetSbSubmitCountBtn">清零</button>
+          </div>
+        </div>
+
+        <div class="trow">
+          <div>
+            <div class="lbl">读取 UP 主置顶评论辅助判断</div>
+            <div class="sub">检测 UP 主置顶评论中的商品蓝链 / 领券带货文案，有线索时自动附带给 LLM，帮助小模型更准确识别商单</div>
+          </div>
+          <label class="sw"><input type="checkbox" id="pinnedCommentEnabled"><span class="sl"></span></label>
+        </div>
+
+        <div class="trow">
+          <div>
+            <div class="lbl">开启弹幕兜底模式</div>
+            <div class="sub">无字幕（且未开启/跳过 ASR）时改用弹幕时间轴交由 LLM 分析。默认关闭，模糊弹幕耗费 token 且小模型易误判</div>
+          </div>
+          <label class="sw"><input type="checkbox" id="danmakuFallback"><span class="sl"></span></label>
+        </div>
+
+        <div class="collapse-box hide" id="danmakuDensityBox">
+          <label style="display:block;font-size:12.5px;font-weight:500;color:var(--mu);margin-bottom:8px">
+            弹幕取样密度（每 5 秒最多取样条数）
+          </label>
+          <div class="range-row">
+            <input type="range" id="danmakuSampleSize" min="3" max="15" step="1" value="3">
+            <span class="range-val" id="sampleVal">3</span>
+          </div>
+          <p class="hint">值越小越省 token，空降与感谢类特征弹幕始终优先保留。</p>
+        </div>
       </div>
-      <label class="sw"><input type="checkbox" id="thinkingEnabled"><span class="sl"></span></label>
-    </div>
-  </div>
+    </section>
 
-  <!-- 连通性测试 -->
-  <div class="card">
-    <div class="ctitle"><span>🔌</span> 连通性测试</div>
-    <p style="font-size:13px;color:var(--mu);margin-bottom:14px">用当前 Key 发一条测试消息，验证配置是否正确</p>
-    <button class="btn btn-s" id="testBtn">发送测试请求</button>
-    <pre id="testResult"></pre>
-  </div>
+    <!-- ══ Panel 2: 语音识别 ASR ══ -->
+    <section class="panel" id="panel-asr">
+      <div class="panel-hd">
+        <h2><span>🎙️</span> 语音识别（ASR）</h2>
+        <p>当视频没有自动字幕时，仅提取 B 站最低码率纯音频流（64kbps，约 0.48MB/分钟），发送到你配置的本地伴侣服务或云端接口转写带时间轴字幕</p>
+      </div>
 
-  <div class="acts">
-    <button class="btn btn-p" id="saveBtn">💾 保存设置</button>
-    <button class="btn btn-s" id="resetBtn">↺ 恢复默认</button>
-  </div>
+      <div class="card">
+        <div class="ctitle"><span class="ctitle-l">无字幕音频转写策略</span></div>
+        <div class="info-note" id="asrDisabledByLlmNotice" style="display:none;border-color:rgba(210,153,34,.4);background:rgba(210,153,34,.1);color:#e3b341">
+          ⚠️ 当前已在「工作流与过滤」中关闭 <strong>LLM 商单分析</strong>。为避免音频转写产生无效费用或算力消耗，ASR 已自动关闭并锁定；如需使用请先重新开启 LLM。
+        </div>
+        <div class="trow" id="asrEnableRow">
+          <div>
+            <div class="lbl">无字幕时启用纯音频流 ASR 转写</div>
+            <div class="sub">仅拉取 DASH 纯音频流，不下载视频画面；转写完成后直接复用现有字幕管线交由 LLM 判断</div>
+          </div>
+          <label class="sw"><input type="checkbox" id="asrEnabled"><span class="sl"></span></label>
+        </div>
+
+        <div class="trow">
+          <div>
+            <div class="lbl">仅检测到商单线索时才转写（推荐）</div>
+            <div class="sub">无字幕时先零成本检查 UP 主置顶评论（蓝链/商品卡/带货词）与简介推广，命中才下载音频转写；关闭则所有无字幕视频全量转写</div>
+          </div>
+          <label class="sw"><input type="checkbox" id="asrPrecheckEnabled"><span class="sl"></span></label>
+        </div>
+
+        <div class="grid-2" style="margin-top:14px">
+          <div class="field" style="margin-bottom:0">
+            <label>允许转写的最大视频时长（分钟）</label>
+            <input type="number" id="asrMaxDurationMin" min="0" max="300" step="5" value="45">
+            <p class="hint"><code>0</code> 表示不限制。Groq 免费层单文件限 25MB，64k 音频建议 ≤ 45 分钟。</p>
+          </div>
+          <div class="field" style="margin-bottom:0">
+            <label>识别语言（language 参数）</label>
+            <input type="text" id="asrLanguage" placeholder="zh（留空自动检测）" autocomplete="off" spellcheck="false">
+            <p class="hint">常用 <code>zh</code>（中文）、<code>en</code>、<code>ja</code>，留空由模型自动识别。</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="ctitle"><span class="ctitle-l">ASR 服务接口（本地 / 云端）</span></div>
+        <div class="ptabs" id="asrTabs">
+          <button type="button" class="ptab active" data-ap="local">🖥️ 本地服务</button>
+          <button type="button" class="ptab" data-ap="groq">⚡ Groq 免费云端</button>
+          <button type="button" class="ptab" data-ap="custom">🌐 自定义云端</button>
+        </div>
+        <input type="hidden" id="asrProvider" value="local">
+
+        <!-- 本地伴侣 ASR -->
+        <div id="asr-sec-local">
+          <div class="info-note">
+            📌 插件保持纯浏览器扩展形态，仅发纯音频流到你本机运行的 OpenAI 兼容 ASR 服务（零费用、不限额度）。<br>
+            兼容 <code>speaches</code>、<code>faster-whisper-server</code>、<code>whisper.cpp --server</code>（<code>/inference</code>）或自建 <code>SenseVoice + Silero-VAD</code> 服务；响应需返回带时间戳的 <code>verbose_json</code>（含 <code>segments</code>）或 SRT。
+          </div>
+          <div class="field">
+            <label>本地接口地址 <span class="req">*</span></label>
+            <input type="text" id="asrLocalEndpoint" placeholder="http://127.0.0.1:8000/v1/audio/transcriptions" autocomplete="off" spellcheck="false">
+            <p class="hint">填写 Base URL（如 <code>http://127.0.0.1:8000</code>）或完整地址（支持 <code>/audio/transcriptions</code>、<code>/transcribe</code>、<code>/inference</code>）</p>
+          </div>
+          <div class="grid-2">
+            <div class="field" style="margin-bottom:0">
+              <label>模型名（可选）</label>
+              <input type="text" id="asrLocalModel" placeholder="SenseVoiceSmall / Systran/faster-whisper-small" autocomplete="off" spellcheck="false">
+              <p class="hint">如服务端固定单模型（如 <code>whisper.cpp</code>），可留空</p>
+            </div>
+            <div class="field" style="margin-bottom:0">
+              <label>API Key（可选）</label>
+              <input type="password" id="asrLocalApiKey" placeholder="本地免鉴权可留空">
+              <p class="hint">多数本地服务无需鉴权，直接留空即可</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- Groq 云端 ASR -->
+        <div id="asr-sec-groq" style="display:none">
+          <div class="info-note">
+            ⚡ Groq 提供 <code>whisper-large-v3-turbo</code> 免费额度（每天 2 小时音频、每小时 30 分钟），原生返回精确分段时间戳，10 分钟音频仅需约 3 秒；需可访问 Groq 网络。
+          </div>
+          <div class="field">
+            <label>Groq API Key <span class="req">*</span></label>
+            <input type="password" id="asrGroqApiKey" placeholder="gsk_xxxxxxxxxxxxxxxxxxxxxxxx">
+            <p class="hint">前往 <a href="https://console.groq.com/keys" target="_blank">Groq Console</a> 免费获取 API Key</p>
+          </div>
+          <div class="field">
+            <label>模型</label>
+            <select id="asrGroqModel">
+              <option value="whisper-large-v3-turbo">whisper-large-v3-turbo（极速推荐 · 免费额度高）</option>
+              <option value="whisper-large-v3">whisper-large-v3（最高精度）</option>
+            </select>
+          </div>
+        </div>
+
+        <!-- 自定义云端 ASR -->
+        <div id="asr-sec-custom" style="display:none">
+          <div class="info-note">
+            🌐 兼容 OpenAI <code>/v1/audio/transcriptions</code> 格式的云端接口或中转站；请确保所用模型支持 <code>verbose_json</code> 分段时间戳或 SRT（仅吐纯文本无时间戳的接口无法定位广告时间）。
+          </div>
+          <div class="field">
+            <label>API Endpoint <span class="req">*</span></label>
+            <input type="text" id="asrCustomEndpoint" placeholder="https://api.openai.com/v1/audio/transcriptions" autocomplete="off" spellcheck="false">
+            <p class="hint">填写 Base URL（如 <code>https://api.openai.com/v1</code>）或完整路径，会自动补全 <code>/audio/transcriptions</code></p>
+          </div>
+          <div class="grid-2">
+            <div class="field" style="margin-bottom:0">
+              <label>API Key</label>
+              <input type="password" id="asrCustomApiKey" placeholder="sk-xxxxxxxxxxxxxxxxxxxxxxxx">
+            </div>
+            <div class="field" style="margin-bottom:0">
+              <label>模型名</label>
+              <input type="text" id="asrCustomModel" placeholder="whisper-1" autocomplete="off" spellcheck="false">
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="ctitle"><span class="ctitle-l">ASR 连通性测试</span></div>
+        <div class="test-bar">
+          <div class="test-desc">自动在本地生成 0.6 秒测试 WAV 音频发送到当前 ASR 接口，验证地址、鉴权与返回格式</div>
+          <button type="button" class="btn btn-s" id="testAsrBtn">🎙️ 发送测试音频</button>
+        </div>
+        <pre class="test-out" id="asrTestResult"></pre>
+      </div>
+    </section>
+
+    <!-- ══ Panel 3: LLM 模型配置 ══ -->
+    <section class="panel" id="panel-llm">
+      <div class="panel-hd">
+        <h2><span>🤖</span> LLM 模型配置</h2>
+        <p>配置用于识别广告片段起止时间的文本大模型；推荐轻量高性价比模型（如百炼 Qwen35B-A3B / Flash 系列）</p>
+      </div>
+
+      <div class="info-note" id="llmDisabledNotice" style="display:none;border-color:rgba(210,153,34,.4);background:rgba(210,153,34,.1);color:#e3b341">
+        ⚠️ 当前已关闭 <strong>LLM 商单分析</strong>（仅 SponsorBlock 模式），不会调用下方模型；如需恢复 AI 识别，请前往「工作流与过滤」重新开启。
+      </div>
+
+      <div class="card">
+        <div class="ctitle"><span class="ctitle-l">供应商与模型</span></div>
+        <div class="ptabs" id="llmTabs">
+          <button type="button" class="ptab active" data-p="deepseek">DeepSeek</button>
+          <button type="button" class="ptab" data-p="qwen">阿里云百炼</button>
+          <button type="button" class="ptab" data-p="doubao">火山引擎</button>
+          <button type="button" class="ptab" data-p="custom">自定义接口</button>
+        </div>
+        <input type="hidden" id="llmProvider" value="deepseek">
+
+        <div id="sec-deepseek">
+          <div class="field">
+            <label>API Key <span class="req">*</span></label>
+            <input type="password" id="llmApiKey" placeholder="sk-xxxxxxxxxxxxxxxxxxxxxxxx">
+            <p class="hint">前往 <a href="https://platform.deepseek.com/api_keys" target="_blank">DeepSeek 控制台</a> 获取</p>
+          </div>
+          <div class="field">
+            <label>模型</label>
+            <div class="model-row">
+              <div class="combo">
+                <input type="text" id="modelDeepseek" placeholder="deepseek-flash" autocomplete="off" spellcheck="false">
+                <button type="button" class="combo-btn" data-provider="deepseek" aria-label="展开模型列表"></button>
+                <div class="combo-menu" id="menuDeepseek"></div>
+              </div>
+              <button type="button" class="btn-refresh" id="refreshDeepseek" title="从 /models 拉取最新模型列表">↻</button>
+            </div>
+            <p class="hint" id="hintDeepseek">点右侧箭头选模型，也可直接输入。当前官方模型：<code>deepseek-flash</code>、<code>deepseek-v4-pro</code></p>
+          </div>
+        </div>
+
+        <div id="sec-qwen" style="display:none">
+          <div class="field">
+            <label>API Key <span class="req">*</span></label>
+            <input type="password" id="qwenApiKey" placeholder="sk-xxxxxxxxxxxxxxxxxxxxxxxx">
+            <p class="hint">前往 <a href="https://dashscope.console.aliyun.com/apiKey" target="_blank">阿里云百炼控制台</a> 获取</p>
+          </div>
+          <div class="field">
+            <label>文字模型</label>
+            <div class="model-row">
+              <div class="combo">
+                <input type="text" id="modelQwen" placeholder="qwen3.8-flash" autocomplete="off" spellcheck="false">
+                <button type="button" class="combo-btn" data-provider="qwen" aria-label="展开模型列表"></button>
+                <div class="combo-menu" id="menuQwen"></div>
+              </div>
+              <button type="button" class="btn-refresh" id="refreshQwen" title="从 /models 拉取最新模型列表">↻</button>
+            </div>
+            <p class="hint" id="hintQwen">点右侧箭头选模型，也可直接输入；列表由百炼 OpenAI 兼容接口的 <code>/models</code> 返回</p>
+          </div>
+        </div>
+
+        <div id="sec-doubao" style="display:none">
+          <div class="field">
+            <label>API Key <span class="req">*</span></label>
+            <input type="password" id="doubaoApiKey" placeholder="xxxxxxxxxxxxxxxxxxxxxxxx">
+            <p class="hint">前往 <a href="https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey" target="_blank">火山引擎方舟控制台</a> 获取（直接粘贴 Key，无需加 Bearer）</p>
+          </div>
+          <div class="grid-2">
+            <div class="field" style="margin-bottom:0">
+              <label>模型</label>
+              <div class="model-row">
+                <div class="combo">
+                  <input type="text" id="modelDoubao" placeholder="doubao-seed-2-0-pro-260215" autocomplete="off" spellcheck="false">
+                  <button type="button" class="combo-btn" data-provider="doubao" aria-label="展开模型列表"></button>
+                  <div class="combo-menu" id="menuDoubao"></div>
+                </div>
+                <button type="button" class="btn-refresh" id="refreshDoubao" title="从 /models 拉取最新模型列表">↻</button>
+              </div>
+              <p class="hint" id="hintDoubao">列表由方舟 <code>/models</code> 返回</p>
+            </div>
+            <div class="field" style="margin-bottom:0">
+              <label>API Endpoint（可选）</label>
+              <input type="text" id="doubaoEndpoint" placeholder="https://ark.cn-beijing.volces.com/api/v3/chat/completions">
+              <p class="hint">默认方舟北京节点，可自定义接入点</p>
+            </div>
+          </div>
+        </div>
+
+        <div id="sec-custom" style="display:none">
+          <div class="field">
+            <label>接口格式</label>
+            <div class="ftabs">
+              <button type="button" class="ftab active" data-fmt="openai">OpenAI API</button>
+              <button type="button" class="ftab" data-fmt="anthropic">Anthropic API</button>
+            </div>
+            <input type="hidden" id="customApiFormat" value="openai">
+            <p class="hint" id="customFormatHint">使用 OpenAI 兼容格式（<code>Authorization: Bearer</code> + <code>/chat/completions</code>）</p>
+          </div>
+          <div class="field">
+            <label>API Endpoint <span class="req">*</span></label>
+            <input type="text" id="customEndpoint" placeholder="https://api.openai.com/v1" autocomplete="off" spellcheck="false">
+            <p class="hint" id="customEndpointHint">填写 Base URL（如 <code>https://api.openai.com/v1</code>）或完整地址，会自动补全路径</p>
+          </div>
+          <div class="grid-2">
+            <div class="field" style="margin-bottom:0">
+              <label>API Key</label>
+              <input type="password" id="customApiKey" placeholder="sk-xxxxxxxxxxxxxxxxxxxxxxxx">
+              <p class="hint">本地无鉴权服务（如 Ollama）可留空</p>
+            </div>
+            <div class="field" style="margin-bottom:0">
+              <label>模型 <span class="req">*</span></label>
+              <div class="model-row">
+                <div class="combo">
+                  <input type="text" id="modelCustom" placeholder="gpt-4o-mini" autocomplete="off" spellcheck="false">
+                  <button type="button" class="combo-btn" data-provider="custom" aria-label="展开模型列表"></button>
+                  <div class="combo-menu" id="menuCustom"></div>
+                </div>
+                <button type="button" class="btn-refresh" id="refreshCustom" title="从 /models 拉取模型列表">↻</button>
+              </div>
+              <p class="hint" id="hintCustom">可直接填写，或点 ↻ 拉取</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="trow" style="border-top:1px solid var(--bdr2);margin-top:16px;padding-top:14px">
+          <div>
+            <div class="lbl">开启思考模式</div>
+            <div class="sub">日常建议关闭，直接输出 JSON 更快更省 token；疑难视频可按需开启</div>
+          </div>
+          <label class="sw"><input type="checkbox" id="thinkingEnabled"><span class="sl"></span></label>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="ctitle"><span class="ctitle-l">LLM 连通性测试</span></div>
+        <div class="test-bar">
+          <div class="test-desc">用当前选中的 LLM 配置发送一条测试消息，验证地址、鉴权与返回格式</div>
+          <button type="button" class="btn btn-s" id="testBtn">🔌 发送测试请求</button>
+        </div>
+        <pre class="test-out" id="testResult"></pre>
+      </div>
+    </section>
+
+    <!-- ══ Panel 4: 提示词管理 ══ -->
+    <section class="panel" id="panel-prompt">
+      <div class="panel-hd">
+        <h2><span>📝</span> 提示词管理</h2>
+        <p>独立查看与编辑两版系统提示词；运行时会根据「是否开启弹幕兜底」自动选用对应版本</p>
+      </div>
+
+      <div class="card">
+        <div class="ctitle">
+          <span class="ctitle-l">System Prompt <span id="promptActiveNote" style="font-weight:400;text-transform:none;letter-spacing:0;color:var(--ac)"></span></span>
+          <button type="button" class="btn btn-s btn-sm" id="resetPromptBtn">恢复当前版本默认</button>
+        </div>
+
+        <div class="ftabs" id="promptTabs">
+          <button type="button" class="ftab active" data-pm="subtitle">纯字幕 / ASR 版</button>
+          <button type="button" class="ftab" data-pm="danmaku">弹幕兜底版</button>
+        </div>
+
+        <div class="field">
+          <textarea id="llmPrompt" rows="15"></textarea>
+          <p class="hint" id="promptHint">当前编辑「纯字幕 / ASR 版」提示词（未开启弹幕兜底时使用）。必须要求模型返回含 <code>has_ad</code> / <code>start_time</code> / <code>end_time</code> 的合法 JSON。</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ══ Panel 5: 开发者选项 ══ -->
+    <section class="panel" id="panel-dev">
+      <div class="panel-hd">
+        <h2><span>🛠️</span> 开发者选项</h2>
+        <p>统一调控 B 站页面与后台 Service Worker 的控制台日志级别，以及管理本插件的 3 天本地分析缓存</p>
+      </div>
+
+      <div class="card">
+        <div class="ctitle"><span class="ctitle-l">控制台日志级别</span></div>
+        <div class="ftabs" id="logLevelTabs">
+          <button type="button" class="ftab" data-lv="off">🔇 关闭日志</button>
+          <button type="button" class="ftab" data-lv="error">⚠️ 仅错误/警告</button>
+          <button type="button" class="ftab active" data-lv="info">📋 常规结果（默认）</button>
+          <button type="button" class="ftab" data-lv="debug">🔍 详细调试</button>
+        </div>
+        <input type="hidden" id="logLevel" value="info">
+        <p class="hint" id="logLevelHint">输出关键工作流结论（跳过/撤回、无广告、空降命中与提交结果）以及警告与错误；日志格式统一为 <code>[B站跳广告][LEVEL][模块]</code>，保存后立即对已打开的 B 站标签页与后台生效。</p>
+      </div>
+
+      <div class="card">
+        <div class="ctitle"><span class="ctitle-l">本插件 3 天分析缓存管理</span></div>
+        <div class="stat-strip" style="margin-top:0">
+          <div class="stat-l">
+            <span>📦 本地缓存记录</span>
+            <span class="stat-num" id="adCacheCount">0</span>
+            <span class="unit" id="adCacheMeta">条（约 0 KB · 有效期 3 天 / 上限 200 条）</span>
+          </div>
+          <button type="button" class="btn btn-s btn-sm" id="clearAdCacheBtn">🗑️ 清理 3 天缓存</button>
+        </div>
+        <p class="hint" style="margin-top:10px">仅清理本插件保存在 <code>chrome.storage.local</code> 的视频广告分析缓存（<code>bsk_ad_cache</code>），清理后刷新或重新进入视频会重新触发检测；不会影响 API Key、插件设置、SponsorBlock 计数或 B 站自身数据。</p>
+      </div>
+    </section>
+
+  </main>
 </div>
 <div id="toast"></div>
 <script src="options.js"></script>
