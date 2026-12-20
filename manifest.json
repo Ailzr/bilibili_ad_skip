@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "B站跳广告",
-  "version": "1.6.0",
-  "description": "一键提取B站字幕，并通过字幕/音频ASR/空降库+LLM自动检测跳过商单广告，纯浏览器扩展架构",
+  "version": "1.7.0",
+  "description": "一键提取B站字幕，并通过字幕/音频ASR/空降库+LLM自动检测跳过商单广告，支持7/15/30天费用统计与单日额度控制",
   "permissions": ["activeTab", "scripting", "storage"],
   "background": { "service_worker": "background.js" },
   "host_permissions": [
@@ -19,7 +19,7 @@
   ],
   "content_scripts": [{
     "matches": ["https://www.bilibili.com/video/*"],
-    "js": ["content.js"],
+    "js": ["stats_shared.js", "content.js"],
     "run_at": "document_idle"
   }],
   "action": { "default_popup": "popup.html", "default_title": "B站跳广告" },

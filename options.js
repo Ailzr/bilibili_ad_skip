@@ -1,4 +1,4 @@
-// options.js v11.0 — 侧边栏分标签设置页 + 播放意图/短视频/SponsorBlock/置顶评论/ASR(本地&云端)
+// options.js v12.0 — 侧边栏分标签设置页 + 播放意图/短视频/SponsorBlock/置顶评论/ASR(本地&云端)/费用统计与额度控制
 var _tt = null;
 
 var DEFAULT_PROMPT_SUBTITLE = '你是B站视频商单广告检测助手。我会提供视频标题和带时间轴的字幕（每行格式为 [mm:ss] 内容 或 [hh:mm:ss] 内容），请判断视频中是否存在UP主口播的商业广告/恰饭/赞助推广片段。\n\n【识别标准】\n1. 属于广告：UP主在正片中插入或片头/片尾口播的第三方商业推广，常见特征包括：生硬或丝滑转场引入产品、集中介绍卖点/参数/价格优惠、引导点击评论区置顶链接/小黄车/领券/下单/搜口令等（如转转、妙界、拼多多、各类数码/按摩仪/零食/游戏/APP推广等，不限于此）。\n2. 不属于广告：结合视频标题判断，若视频主题本身就是评测/介绍/讨论某产品或品牌，其正文内容不算广告；仅顺口提及品牌、无导购意图的片段不算广告；单纯的“一键三连/点赞关注/充电”等互动不算广告。\n3. 拿不准时宁可判定无广告，避免误跳正片。\n\n【时间范围确定】\n- start_time：广告转场或口播推广开始的那句字幕时间，转换为整数秒（如 03:25 -> 205）。\n- end_time：推广结束、正片恢复的那句字幕时间（或最后一句导购/领券字幕结束后的时间），转换为整数秒，且必须大于 start_time。\n- 若存在多段广告，返回最主要/最长的一段。\n\n【输出格式】\n严格只返回一行合法 JSON，不要任何解释、不要 Markdown 代码块。has_ad 必须为布尔值 true 或 false；start_time、end_time 为整数秒。\n有广告示例：{"has_ad":true,"start_time":120,"end_time":180}\n无广告示例：{"has_ad":false,"start_time":0,"end_time":0}';
@@ -18,6 +18,7 @@ var DEFAULTS = {
   playIntentDelaySec:   6,
   skipShortVideo:       false,
   shortVideoMaxSec:     90,
+  dailyCostLimitRmb:    -1,
   sponsorBlockEnabled:  false,
   sponsorBlockServer:   '',
   pinnedCommentEnabled: true,
@@ -29,6 +30,8 @@ var DEFAULTS = {
   asrPrecheckEnabled:   true,
   asrMaxDurationMin:    45,
   asrLanguage:          'zh',
+  asrFreeOnly:          false,
+  asrDailyFreeMin:      120,
   asrLocalEndpoint:     'http://127.0.0.1:8000/v1/audio/transcriptions',
   asrLocalApiKey:       '',
   asrLocalModel:        'SenseVoiceSmall',
@@ -189,6 +192,911 @@ function updateBadges() {
   }
 }
 
+// ── LLM 与 ASR 费用统计、单价管理与单日额度监控（依赖 stats_shared.js，最久保留 30 天）──
+var BSK              = window.BSKStats;
+var LLM_STATS_KEY    = BSK.LLM_STATS_KEY;
+var LLM_PRICING_KEY  = BSK.LLM_PRICING_KEY;
+var ASR_STATS_KEY    = BSK.ASR_STATS_KEY;
+var ASR_PRICING_KEY  = BSK.ASR_PRICING_KEY;
+var PROVIDER_LABELS  = BSK.LLM_PROVIDER_LABELS;
+var ASR_PROV_LABELS  = BSK.ASR_PROVIDER_LABELS;
+
+var llmStatsStore    = { version: 1, days: {} };
+var llmCustomPricing = {};
+var asrStatsStore    = { version: 1, days: {} };
+var asrCustomPricing = {};
+var statsRangeDays   = 7;
+var statsDailyType   = 'llm';
+var statsDailyFilter = '';
+var priceEditorType  = 'llm';
+
+function aggregateLlmStats(store, rangeDays, customPricing, baseDate) {
+  var daysNum = (rangeDays === 15 || rangeDays === 30) ? rangeDays : 7;
+  var endKey = BSK.getLocalDateKey(baseDate);
+  var startKey = BSK.getDateKeyDaysAgo(daysNum - 1, baseDate);
+  var daysMap = (store && store.days) || {};
+
+  var byModel = {};
+  var dailyRows = [];
+  var activeDaySet = {};
+
+  Object.keys(daysMap).forEach(function (dk) {
+    if (dk < startKey || dk > endKey) return;
+    var dayBucket = daysMap[dk];
+    if (!dayBucket || typeof dayBucket !== 'object') return;
+
+    Object.keys(dayBucket).forEach(function (mk) {
+      var it = dayBucket[mk];
+      if (!it) return;
+      activeDaySet[dk] = true;
+
+      var price = BSK.resolveLlmPrice(it.provider, it.model, it.isLocal, customPricing);
+      var cost = BSK.calcLlmCost(it, price);
+      dailyRows.push({
+        dateKey: dk,
+        modelKey: mk,
+        provider: it.provider,
+        model: it.model,
+        isLocal: !!it.isLocal,
+        calls: it.calls,
+        skips: it.skips,
+        inputTokens: it.inputTokens,
+        cachedTokens: it.cachedTokens,
+        outputTokens: it.outputTokens,
+        estimatedCalls: it.estimatedCalls || 0,
+        price: price,
+        cost: cost
+      });
+
+      if (!byModel[mk]) {
+        byModel[mk] = {
+          modelKey: mk,
+          provider: it.provider,
+          model: it.model,
+          isLocal: !!it.isLocal,
+          calls: 0,
+          skips: 0,
+          inputTokens: 0,
+          cachedTokens: 0,
+          outputTokens: 0,
+          estimatedCalls: 0
+        };
+      }
+      var acc = byModel[mk];
+      acc.calls += it.calls;
+      acc.skips += it.skips;
+      acc.inputTokens += it.inputTokens;
+      acc.cachedTokens += it.cachedTokens;
+      acc.outputTokens += it.outputTokens;
+      acc.estimatedCalls += (it.estimatedCalls || 0);
+      if (it.isLocal) acc.isLocal = true;
+    });
+  });
+
+  var modelRows = Object.keys(byModel).map(function (mk) {
+    var row = byModel[mk];
+    row.price = BSK.resolveLlmPrice(row.provider, row.model, row.isLocal, customPricing);
+    row.cost = BSK.calcLlmCost(row, row.price);
+    row.costPerSkip = (row.cost !== null && row.skips > 0) ? (row.cost / row.skips) : null;
+    return row;
+  });
+
+  modelRows.sort(function (a, b) {
+    var ca = a.cost === null ? -1 : a.cost;
+    var cb = b.cost === null ? -1 : b.cost;
+    if (cb !== ca) return cb - ca;
+    if (b.skips !== a.skips) return b.skips - a.skips;
+    if (b.calls !== a.calls) return b.calls - a.calls;
+    return String(a.model).localeCompare(String(b.model));
+  });
+
+  dailyRows.sort(function (a, b) {
+    if (b.dateKey !== a.dateKey) return b.dateKey > a.dateKey ? 1 : -1;
+    var ca = a.cost === null ? -1 : a.cost;
+    var cb = b.cost === null ? -1 : b.cost;
+    if (cb !== ca) return cb - ca;
+    return b.calls - a.calls;
+  });
+
+  var totals = {
+    rangeDays: daysNum,
+    startKey: startKey,
+    endKey: endKey,
+    activeDaySet: activeDaySet,
+    activeDays: Object.keys(activeDaySet).length,
+    skips: 0,
+    calls: 0,
+    inputTokens: 0,
+    cachedTokens: 0,
+    outputTokens: 0,
+    estimatedCalls: 0,
+    totalCost: 0,
+    knownCostModels: 0,
+    unpricedModels: 0,
+    dailyAvg: 0,
+    activeDailyAvg: 0,
+    costPerSkip: null
+  };
+
+  modelRows.forEach(function (r) {
+    totals.skips += r.skips;
+    totals.calls += r.calls;
+    totals.inputTokens += r.inputTokens;
+    totals.cachedTokens += r.cachedTokens;
+    totals.outputTokens += r.outputTokens;
+    totals.estimatedCalls += r.estimatedCalls;
+    if (r.cost === null) {
+      totals.unpricedModels++;
+    } else {
+      totals.knownCostModels++;
+      totals.totalCost += r.cost;
+    }
+  });
+
+  totals.dailyAvg = totals.totalCost / daysNum;
+  totals.activeDailyAvg = totals.activeDays > 0 ? (totals.totalCost / totals.activeDays) : 0;
+  totals.costPerSkip = (totals.skips > 0 && totals.unpricedModels === 0)
+    ? (totals.totalCost / totals.skips)
+    : null;
+
+  return { modelRows: modelRows, dailyRows: dailyRows, totals: totals };
+}
+
+function aggregateAsrStats(store, rangeDays, customPricing, baseDate) {
+  var daysNum = (rangeDays === 15 || rangeDays === 30) ? rangeDays : 7;
+  var endKey = BSK.getLocalDateKey(baseDate);
+  var startKey = BSK.getDateKeyDaysAgo(daysNum - 1, baseDate);
+  var daysMap = (store && store.days) || {};
+
+  var byModel = {};
+  var dailyRows = [];
+  var activeDaySet = {};
+
+  Object.keys(daysMap).forEach(function (dk) {
+    if (dk < startKey || dk > endKey) return;
+    var dayBucket = daysMap[dk];
+    if (!dayBucket || typeof dayBucket !== 'object') return;
+
+    Object.keys(dayBucket).forEach(function (mk) {
+      var it = dayBucket[mk];
+      if (!it) return;
+      activeDaySet[dk] = true;
+
+      var price = BSK.resolveAsrPrice(it.provider, it.model, it.isLocal, customPricing);
+      var cost = BSK.calcAsrCost(it, price);
+      dailyRows.push({
+        dateKey: dk,
+        modelKey: mk,
+        provider: it.provider,
+        model: it.model,
+        isLocal: !!it.isLocal || it.provider === 'local',
+        calls: it.calls,
+        totalSec: it.totalSec,
+        freeSec: it.freeSec,
+        paidSec: it.paidSec,
+        bytes: it.bytes || 0,
+        price: price,
+        cost: cost
+      });
+
+      if (!byModel[mk]) {
+        byModel[mk] = {
+          modelKey: mk,
+          provider: it.provider,
+          model: it.model,
+          isLocal: !!it.isLocal || it.provider === 'local',
+          calls: 0,
+          totalSec: 0,
+          freeSec: 0,
+          paidSec: 0,
+          bytes: 0
+        };
+      }
+      var acc = byModel[mk];
+      acc.calls += it.calls;
+      acc.totalSec += it.totalSec;
+      acc.freeSec += it.freeSec;
+      acc.paidSec += it.paidSec;
+      acc.bytes += (it.bytes || 0);
+      if (it.isLocal || it.provider === 'local') acc.isLocal = true;
+    });
+  });
+
+  var modelRows = Object.keys(byModel).map(function (mk) {
+    var row = byModel[mk];
+    row.price = BSK.resolveAsrPrice(row.provider, row.model, row.isLocal, customPricing);
+    row.cost = BSK.calcAsrCost(row, row.price);
+    return row;
+  });
+
+  modelRows.sort(function (a, b) {
+    var ca = a.cost === null ? -1 : a.cost;
+    var cb = b.cost === null ? -1 : b.cost;
+    if (cb !== ca) return cb - ca;
+    if (b.totalSec !== a.totalSec) return b.totalSec - a.totalSec;
+    if (b.calls !== a.calls) return b.calls - a.calls;
+    return String(a.model).localeCompare(String(b.model));
+  });
+
+  dailyRows.sort(function (a, b) {
+    if (b.dateKey !== a.dateKey) return b.dateKey > a.dateKey ? 1 : -1;
+    var ca = a.cost === null ? -1 : a.cost;
+    var cb = b.cost === null ? -1 : b.cost;
+    if (cb !== ca) return cb - ca;
+    return b.totalSec - a.totalSec;
+  });
+
+  var totals = {
+    rangeDays: daysNum,
+    startKey: startKey,
+    endKey: endKey,
+    activeDaySet: activeDaySet,
+    activeDays: Object.keys(activeDaySet).length,
+    calls: 0,
+    totalSec: 0,
+    freeSec: 0,
+    paidSec: 0,
+    bytes: 0,
+    totalCost: 0,
+    knownCostModels: 0,
+    unpricedModels: 0
+  };
+
+  modelRows.forEach(function (r) {
+    totals.calls += r.calls;
+    totals.totalSec += r.totalSec;
+    totals.freeSec += r.freeSec;
+    totals.paidSec += r.paidSec;
+    totals.bytes += r.bytes;
+    if (r.cost === null) {
+      totals.unpricedModels++;
+    } else {
+      totals.knownCostModels++;
+      totals.totalCost += r.cost;
+    }
+  });
+
+  return { modelRows: modelRows, dailyRows: dailyRows, totals: totals };
+}
+
+function formatTokens(n) {
+  n = Math.max(0, Math.round(Number(n) || 0));
+  if (n < 1000) return String(n);
+  if (n < 1000000) return (n / 1000).toFixed(n >= 100000 ? 0 : 1) + 'K';
+  return (n / 1000000).toFixed(2) + 'M';
+}
+
+function formatDurationSec(sec) {
+  sec = Math.max(0, Math.round(Number(sec) || 0));
+  if (sec === 0) return '0 分钟';
+  if (sec < 60) return sec + ' 秒';
+  if (sec < 3600) return (sec / 60).toFixed(1) + ' 分钟';
+  return (sec / 3600).toFixed(2) + ' 小时';
+}
+
+function formatRmb(val) {
+  if (val === null || val === undefined || !isFinite(val)) return '未定价';
+  if (val <= 0) return '¥0.00';
+  if (val < 1) return '¥' + val.toFixed(4);
+  return '¥' + val.toFixed(2);
+}
+
+function formatUnitPrice(n) {
+  if (n === null || n === undefined || !isFinite(n)) return '—';
+  if (n === 0) return '0';
+  var s = n.toFixed(4).replace(/0+$/, '').replace(/\.$/, '');
+  var dot = s.indexOf('.');
+  if (dot < 0) return s + '.00';
+  if (s.length - dot - 1 < 2) return s + '0';
+  return s;
+}
+
+function renderPriceBadge(price) {
+  if (!price || !price.known) return '<span class="tag warn">未定价</span>';
+  if (price.source === 'custom') return '<span class="tag ac">自定义单价</span>';
+  if (price.source === 'local') return '<span class="tag grn">本地免费</span>';
+  return '<span class="tag">参考价</span>';
+}
+
+function renderCustomPriceTags() {
+  var wrap = $('customPriceList');
+  if (wrap) {
+    var keys = Object.keys(llmCustomPricing || {});
+    if (!keys.length) {
+      wrap.innerHTML = '';
+    } else {
+      keys.sort();
+      wrap.innerHTML = keys.map(function (mk) {
+        var cp = llmCustomPricing[mk];
+        var parts = mk.split('::');
+        var prov = PROVIDER_LABELS[parts[0]] || parts[0];
+        var model = parts.slice(1).join('::');
+        var cacheStr = (cp.cachePerM !== null && cp.cachePerM !== undefined && cp.cachePerM !== '')
+          ? (' / 缓 ' + formatUnitPrice(Number(cp.cachePerM)))
+          : '';
+        return '<span class="price-pill">' +
+          '<span class="tag">' + esc(prov) + '</span>' +
+          '<span class="pm">' + esc(model) + '</span>' +
+          '<span>入 ' + esc(formatUnitPrice(Number(cp.inputPerM))) + esc(cacheStr) + ' / 出 ' + esc(formatUnitPrice(Number(cp.outputPerM))) + '</span>' +
+          '<button type="button" class="px" data-del-price="' + esc(mk) + '" title="删除自定义单价，恢复内置参考价">×</button>' +
+          '</span>';
+      }).join('');
+    }
+  }
+
+  var asrWrap = $('customAsrPriceList');
+  if (asrWrap) {
+    var aKeys = Object.keys(asrCustomPricing || {});
+    if (!aKeys.length) {
+      asrWrap.innerHTML = '';
+    } else {
+      aKeys.sort();
+      asrWrap.innerHTML = aKeys.map(function (mk) {
+        var cp = asrCustomPricing[mk];
+        var parts = mk.split('::');
+        var prov = ASR_PROV_LABELS[parts[0]] || parts[0];
+        var model = parts.slice(1).join('::');
+        return '<span class="price-pill">' +
+          '<span class="tag">' + esc(prov) + '</span>' +
+          '<span class="pm">' + esc(model) + '</span>' +
+          '<span>¥' + esc(formatUnitPrice(Number(cp.pricePerHour))) + ' / 小时</span>' +
+          '<button type="button" class="px" data-del-asr-price="' + esc(mk) + '" title="删除自定义单价，恢复内置参考价">×</button>' +
+          '</span>';
+      }).join('');
+    }
+  }
+}
+
+function renderBudgetAndQuotaHints() {
+  var todayKey = BSK.getLocalDateKey();
+  var todaySum = BSK.computeDayCostSummary(llmStatsStore, llmCustomPricing, asrStatsStore, asrCustomPricing, todayKey);
+  var limit = BSK.normalizeDailyCostLimit(val('dailyCostLimitRmb'));
+
+  var wfBudget = $('workflowBudgetStatus');
+  if (wfBudget) {
+    if (limit >= 0) {
+      var reached = todaySum.totalCost >= limit - 1e-9;
+      wfBudget.textContent = '今日已用 ' + formatRmb(todaySum.totalCost) + ' / 上限 ' + formatRmb(limit) + (reached ? '（已达上限）' : '');
+      wfBudget.style.color = reached ? 'var(--red)' : 'var(--ac)';
+    } else {
+      wfBudget.textContent = '今日已用 ' + formatRmb(todaySum.totalCost) + '（无上限）';
+      wfBudget.style.color = 'var(--mu)';
+    }
+  }
+
+  var freeMin = Math.max(1, Math.min(1440, parseInt(val('asrDailyFreeMin'), 10) || DEFAULTS.asrDailyFreeMin));
+  var curAsrProv = val('asrProvider') || 'local';
+  var isCurAsrLocal = curAsrProv === 'local' || (curAsrProv === 'custom' && BSK.isLocalEndpointUrl(val('asrCustomEndpoint')));
+  var asrQuotaEl = $('asrFreeQuotaStatus');
+  if (asrQuotaEl) {
+    if (isCurAsrLocal) {
+      asrQuotaEl.textContent = '当前为本地 ASR（免费不限额）';
+    } else {
+      var usedCurSec = BSK.getDayCloudAsrUsedSec(asrStatsStore, curAsrProv, todayKey);
+      var usedCurMin = (usedCurSec / 60).toFixed(1);
+      asrQuotaEl.textContent = '今日 ' + (ASR_PROV_LABELS[curAsrProv] || curAsrProv) + ' 已用 ' + usedCurMin + ' / ' + freeMin + ' 分钟';
+    }
+  }
+
+  var budgetText = $('todayBudgetText');
+  var barWrap = $('todayBudgetBarWrap');
+  var barFill = $('todayBudgetBar');
+  if (budgetText) {
+    var detail = '（LLM ' + formatRmb(todaySum.llmCost) + ' + ASR ' + formatRmb(todaySum.asrCost) + '）';
+    if (limit >= 0) {
+      var pct = limit > 0 ? Math.min(100, (todaySum.totalCost / limit) * 100) : (todaySum.totalCost > 0 ? 100 : 100);
+      var isOver = todaySum.totalCost >= limit - 1e-9;
+      budgetText.textContent = '今日合计费用：' + formatRmb(todaySum.totalCost) + ' / 单日上限 ' + formatRmb(limit)
+        + (limit > 0 ? ('（' + pct.toFixed(0) + '%）') : '') + detail + (isOver ? ' · 已达上限' : '');
+      if (barWrap) barWrap.style.display = 'block';
+      if (barFill) {
+        barFill.style.width = (limit > 0 ? pct : 100).toFixed(1) + '%';
+        barFill.className = 'budget-fill' + (isOver ? ' over' : (pct >= 80 ? ' warn' : ''));
+      }
+    } else {
+      budgetText.textContent = '今日合计费用：' + formatRmb(todaySum.totalCost) + detail + ' · 单日上限：无上限（-1）';
+      if (barWrap) barWrap.style.display = 'none';
+    }
+  }
+
+  var freeAsrText = $('todayFreeAsrText');
+  if (freeAsrText) {
+    var totalCloudSecToday = BSK.getDayCloudAsrUsedSec(asrStatsStore, '', todayKey);
+    if (checked('asrFreeOnly') && !isCurAsrLocal) {
+      var provSecToday = BSK.getDayCloudAsrUsedSec(asrStatsStore, curAsrProv, todayKey);
+      freeAsrText.textContent = '云端免费 ASR 今日已用：' + (provSecToday / 60).toFixed(1) + ' / ' + freeMin + ' 分钟';
+    } else {
+      var todayAsrAllSec = 0;
+      var asrTodayObj = asrStatsStore && asrStatsStore.days && asrStatsStore.days[todayKey];
+      if (asrTodayObj) {
+        Object.keys(asrTodayObj).forEach(function (mk) { todayAsrAllSec += (asrTodayObj[mk].totalSec || 0); });
+      }
+      freeAsrText.textContent = '今日 ASR 时长：' + (todayAsrAllSec / 60).toFixed(1) + ' 分钟'
+        + (totalCloudSecToday > 0 ? ('（云端 ' + (totalCloudSecToday / 60).toFixed(1) + ' 分钟）') : '');
+    }
+  }
+}
+
+function renderAllStats() {
+  var llmAgg = aggregateLlmStats(llmStatsStore, statsRangeDays, llmCustomPricing);
+  var asrAgg = aggregateAsrStats(asrStatsStore, statsRangeDays, asrCustomPricing);
+  var lt = llmAgg.totals;
+  var at = asrAgg.totals;
+
+  renderBudgetAndQuotaHints();
+
+  var bs = $('badgeStats');
+  if (bs) {
+    bs.textContent = lt.skips + ' 次';
+    bs.className = 'badge' + (lt.skips > 0 ? ' ac' : '');
+  }
+
+  var spanEl = $('statsRangeSpan');
+  if (spanEl) spanEl.textContent = lt.startKey + ' ~ ' + lt.endKey + '（近 ' + lt.rangeDays + ' 天）';
+
+  var hasAnyData = Object.keys((llmStatsStore && llmStatsStore.days) || {}).length > 0
+    || Object.keys((asrStatsStore && asrStatsStore.days) || {}).length > 0;
+  var clearBtn = $('clearLlmStatsBtn');
+  if (clearBtn) clearBtn.disabled = !hasAnyData;
+
+  var combinedCost = lt.totalCost + at.totalCost;
+  var totalUnpriced = lt.unpricedModels + at.unpricedModels;
+  var totalKnown = lt.knownCostModels + at.knownCostModels;
+  var allUnpricedOnly = totalKnown === 0 && totalUnpriced > 0;
+
+  var unionDays = {};
+  Object.keys(lt.activeDaySet).forEach(function (d) { unionDays[d] = true; });
+  Object.keys(at.activeDaySet).forEach(function (d) { unionDays[d] = true; });
+  var unionActiveDays = Object.keys(unionDays).length;
+
+  var kSkips = $('kpiLlmSkips');
+  var kCalls = $('kpiLlmCallsSub');
+  var kAsrCalls = $('kpiAsrCalls');
+  var kAsrDur = $('kpiAsrDurSub');
+  var kCost = $('kpiTotalCost');
+  var kCostSub = $('kpiCostSub');
+  var kAvg = $('kpiDailyAvg');
+  var kAvgSub = $('kpiDailyAvgSub');
+  var kTokInline = $('kpiTokensInline');
+
+  if (kSkips) kSkips.textContent = lt.skips + ' 次';
+  if (kCalls) kCalls.textContent = '分析调用 ' + lt.calls + ' 次' + (lt.estimatedCalls > 0 ? ('（含 ' + lt.estimatedCalls + ' 次估算）') : '');
+  if (kAsrCalls) kAsrCalls.textContent = at.calls + ' 次';
+  if (kAsrDur) kAsrDur.textContent = '共 ' + formatDurationSec(at.totalSec) + '（免费 ' + formatDurationSec(at.freeSec) + '）';
+  if (kCost) kCost.textContent = allUnpricedOnly ? '未定价' : formatRmb(combinedCost);
+  if (kCostSub) {
+    var llmPart = (lt.knownCostModels === 0 && lt.unpricedModels > 0) ? '未定价' : formatRmb(lt.totalCost);
+    var asrPart = (at.knownCostModels === 0 && at.unpricedModels > 0) ? '未定价' : formatRmb(at.totalCost);
+    var baseBreak = 'LLM ' + llmPart + ' · ASR ' + asrPart;
+    kCostSub.textContent = totalUnpriced > 0 ? (baseBreak + '（不含 ' + totalUnpriced + ' 个未定价）') : baseBreak;
+  }
+  if (kAvg) kAvg.textContent = allUnpricedOnly ? '未定价' : (formatRmb(combinedCost / lt.rangeDays) + ' / 天');
+  if (kAvgSub) {
+    if (unionActiveDays > 0 && unionActiveDays < lt.rangeDays && !allUnpricedOnly) {
+      kAvgSub.textContent = '活跃 ' + unionActiveDays + ' 天均 ' + formatRmb(combinedCost / unionActiveDays);
+    } else {
+      kAvgSub.textContent = '按近 ' + lt.rangeDays + ' 天均值';
+    }
+  }
+  if (kTokInline) {
+    var totTok = lt.inputTokens + lt.outputTokens;
+    kTokInline.textContent = totTok > 0
+      ? ('· 累计 ' + formatTokens(totTok) + ' Tokens（入 ' + formatTokens(lt.inputTokens) + ' / 出 ' + formatTokens(lt.outputTokens) + (lt.cachedTokens > 0 ? ('，缓存 ' + formatTokens(lt.cachedTokens)) : '') + '）')
+      : '';
+  }
+
+  // 1. LLM 分模型汇总表
+  var tbody = $('statsModelTableBody');
+  var tfoot = $('statsModelTableFoot');
+  var unpricedNote = $('statsUnpricedNote');
+
+  if (tbody) {
+    if (!llmAgg.modelRows.length) {
+      tbody.innerHTML = '<tr><td colspan="8" class="tbl-empty">近 ' + lt.rangeDays + ' 天暂无 LLM 分析或跳过记录。<br>在 B 站开启广告检测工作流并启用 LLM 后，系统会自动按模型累计用量、跳过次数与费用。</td></tr>';
+      if (tfoot) tfoot.innerHTML = '';
+    } else {
+      tbody.innerHTML = llmAgg.modelRows.map(function (r) {
+        var provName = PROVIDER_LABELS[r.provider] || r.provider;
+        var priceText = r.price.known
+          ? (formatUnitPrice(r.price.inputPerM) + ' / ' + formatUnitPrice(r.price.outputPerM))
+          : '未设置';
+        var priceTitle = r.price.known && r.price.cachePerM !== null && r.price.cachePerM !== undefined
+          ? ('输入 ¥' + formatUnitPrice(r.price.inputPerM) + ' / 缓存命中 ¥' + formatUnitPrice(r.price.cachePerM) + ' / 输出 ¥' + formatUnitPrice(r.price.outputPerM) + '（每百万 Tokens）')
+          : '点击右侧「改价」设置每百万 Tokens 单价';
+        var tokTitle = '输入 ' + r.inputTokens.toLocaleString()
+          + (r.cachedTokens > 0 ? ('（含缓存命中 ' + r.cachedTokens.toLocaleString() + '）') : '')
+          + ' / 输出 ' + r.outputTokens.toLocaleString()
+          + (r.estimatedCalls > 0 ? (' · 含 ' + r.estimatedCalls + ' 次无 usage 估算') : '');
+        return '<tr>' +
+          '<td><div class="model-cell"><span class="model-id">' + esc(r.model) + '</span>' +
+          '<div class="model-tags"><span class="tag">' + esc(provName) + '</span>' + renderPriceBadge(r.price) + '</div></div></td>' +
+          '<td class="num"><span class="skip-val">' + r.skips + ' 次</span></td>' +
+          '<td class="num">' + r.calls + ' 次</td>' +
+          '<td class="num" title="' + esc(tokTitle) + '">' + formatTokens(r.inputTokens) + ' / ' + formatTokens(r.outputTokens) + '</td>' +
+          '<td class="num" title="' + esc(priceTitle) + '">' + esc(priceText) + '</td>' +
+          '<td class="num"><span class="cost-val' + (r.cost === null ? ' unpriced' : '') + '">' + esc(formatRmb(r.cost)) + '</span></td>' +
+          '<td class="num">' + (r.costPerSkip !== null ? esc(formatRmb(r.costPerSkip)) : '—') + '</td>' +
+          '<td class="num"><button type="button" class="btn-link" data-edit-model="' + esc(r.modelKey) + '">' + (r.price.known ? '✎ 改价' : '＋ 定价') + '</button></td>' +
+          '</tr>';
+      }).join('');
+
+      if (tfoot) {
+        var footCostStr = (lt.knownCostModels === 0 && lt.unpricedModels > 0)
+          ? '未定价'
+          : (formatRmb(lt.totalCost) + (lt.unpricedModels > 0 ? '*' : ''));
+        tfoot.innerHTML = '<tr>' +
+          '<td>合计（' + llmAgg.modelRows.length + ' 个模型）</td>' +
+          '<td class="num">' + lt.skips + ' 次</td>' +
+          '<td class="num">' + lt.calls + ' 次</td>' +
+          '<td class="num">' + formatTokens(lt.inputTokens) + ' / ' + formatTokens(lt.outputTokens) + '</td>' +
+          '<td class="num">—</td>' +
+          '<td class="num">' + esc(footCostStr) + '</td>' +
+          '<td class="num">' + (lt.costPerSkip !== null ? esc(formatRmb(lt.costPerSkip)) : '—') + '</td>' +
+          '<td class="num"></td>' +
+          '</tr>';
+      }
+    }
+  }
+
+  if (unpricedNote) {
+    if (lt.unpricedModels > 0) {
+      unpricedNote.style.display = 'block';
+      unpricedNote.textContent = '⚠️ 有 ' + lt.unpricedModels + ' 个 LLM 模型未匹配到内置参考价，未计入合计费用；点击右侧「＋ 定价」填入单价即可立即重算。';
+    } else {
+      unpricedNote.style.display = 'none';
+    }
+  }
+
+  // 2. ASR 分模型汇总表
+  var asrBody = $('statsAsrTableBody');
+  var asrFoot = $('statsAsrTableFoot');
+  var asrUnpricedNote = $('statsAsrUnpricedNote');
+
+  if (asrBody) {
+    if (!asrAgg.modelRows.length) {
+      asrBody.innerHTML = '<tr><td colspan="7" class="tbl-empty">近 ' + at.rangeDays + ' 天暂无 ASR 音频转写记录。<br>无字幕视频触发本地或云端 ASR 转写后，将自动按模型累计时长、免费额度与费用。</td></tr>';
+      if (asrFoot) asrFoot.innerHTML = '';
+    } else {
+      asrBody.innerHTML = asrAgg.modelRows.map(function (r) {
+        var provName = ASR_PROV_LABELS[r.provider] || r.provider;
+        var priceText = r.price.known ? ('¥' + formatUnitPrice(r.price.pricePerHour) + '/h') : '未设置';
+        var durDetail = '免费 ' + formatDurationSec(r.freeSec) + ' / 计费 ' + formatDurationSec(r.paidSec);
+        var mbStr = r.bytes > 0 ? ('累计音频体积约 ' + (r.bytes / 1048576).toFixed(1) + ' MB') : '';
+        return '<tr>' +
+          '<td><div class="model-cell"><span class="model-id">' + esc(r.model) + '</span>' +
+          '<div class="model-tags"><span class="tag">' + esc(provName) + '</span>' + renderPriceBadge(r.price) + '</div></div></td>' +
+          '<td class="num">' + r.calls + ' 次</td>' +
+          '<td class="num" title="' + esc(mbStr) + '">' + esc(formatDurationSec(r.totalSec)) + '</td>' +
+          '<td class="num">' + esc(durDetail) + '</td>' +
+          '<td class="num">' + esc(priceText) + '</td>' +
+          '<td class="num"><span class="cost-val' + (r.cost === null ? ' unpriced' : '') + '">' + esc(formatRmb(r.cost)) + '</span></td>' +
+          '<td class="num"><button type="button" class="btn-link" data-edit-asr="' + esc(r.modelKey) + '">' + (r.price.known ? '✎ 改价' : '＋ 定价') + '</button></td>' +
+          '</tr>';
+      }).join('');
+
+      if (asrFoot) {
+        var asrFootCost = (at.knownCostModels === 0 && at.unpricedModels > 0)
+          ? '未定价'
+          : (formatRmb(at.totalCost) + (at.unpricedModels > 0 ? '*' : ''));
+        asrFoot.innerHTML = '<tr>' +
+          '<td>合计（' + asrAgg.modelRows.length + ' 个模型）</td>' +
+          '<td class="num">' + at.calls + ' 次</td>' +
+          '<td class="num">' + esc(formatDurationSec(at.totalSec)) + '</td>' +
+          '<td class="num">免费 ' + esc(formatDurationSec(at.freeSec)) + ' / 计费 ' + esc(formatDurationSec(at.paidSec)) + '</td>' +
+          '<td class="num">—</td>' +
+          '<td class="num">' + esc(asrFootCost) + '</td>' +
+          '<td class="num"></td>' +
+          '</tr>';
+      }
+    }
+  }
+
+  if (asrUnpricedNote) {
+    if (at.unpricedModels > 0) {
+      asrUnpricedNote.style.display = 'block';
+      asrUnpricedNote.textContent = '⚠️ 有 ' + at.unpricedModels + ' 个云端 ASR 模型存在计费时长且未匹配到内置参考价；点击右侧「＋ 定价」填入每小时单价即可立即重算。';
+    } else {
+      asrUnpricedNote.style.display = 'none';
+    }
+  }
+
+  // 3. 按日明细表（LLM / ASR 切换 + 模型筛选）
+  var isAsrDaily = statsDailyType === 'asr';
+  var curRows = isAsrDaily ? asrAgg.modelRows : llmAgg.modelRows;
+  var curDaily = isAsrDaily ? asrAgg.dailyRows : llmAgg.dailyRows;
+  var provMap = isAsrDaily ? ASR_PROV_LABELS : PROVIDER_LABELS;
+
+  var filterEl = $('statsDailyModelFilter');
+  if (filterEl) {
+    var modelKeys = curRows.map(function (r) { return r.modelKey; });
+    if (statsDailyFilter && modelKeys.indexOf(statsDailyFilter) < 0) statsDailyFilter = '';
+    filterEl.innerHTML = '<option value="">全部模型（' + curRows.length + '）</option>' +
+      curRows.map(function (r) {
+        var pn = provMap[r.provider] || r.provider;
+        return '<option value="' + esc(r.modelKey) + '"' + (statsDailyFilter === r.modelKey ? ' selected' : '') + '>' +
+          esc(r.model + ' · ' + pn) + '</option>';
+      }).join('');
+  }
+
+  var dailyHead = $('statsDailyTableHead');
+  if (dailyHead) {
+    dailyHead.innerHTML = isAsrDaily
+      ? '<tr><th>日期</th><th>ASR 模型</th><th class="num">转写次数</th><th class="num">总时长</th><th class="num">免费 / 计费时长</th><th class="num">当日费用</th></tr>'
+      : '<tr><th>日期</th><th>LLM 模型</th><th class="num">跳过次数</th><th class="num">分析调用</th><th class="num">输入 / 输出 Token</th><th class="num">当日费用</th></tr>';
+  }
+
+  var dailyBody = $('statsDailyTableBody');
+  if (dailyBody) {
+    var shownDaily = statsDailyFilter
+      ? curDaily.filter(function (r) { return r.modelKey === statsDailyFilter; })
+      : curDaily;
+    if (!shownDaily.length) {
+      dailyBody.innerHTML = '<tr><td colspan="6" class="tbl-empty">近 ' + lt.rangeDays + ' 天暂无 ' + (isAsrDaily ? 'ASR' : 'LLM') + ' 按日记录</td></tr>';
+    } else if (isAsrDaily) {
+      dailyBody.innerHTML = shownDaily.map(function (r) {
+        var pn = ASR_PROV_LABELS[r.provider] || r.provider;
+        return '<tr>' +
+          '<td style="white-space:nowrap">' + esc(r.dateKey) + '</td>' +
+          '<td><span class="model-id">' + esc(r.model) + '</span> <span class="tag">' + esc(pn) + '</span></td>' +
+          '<td class="num">' + r.calls + ' 次</td>' +
+          '<td class="num">' + esc(formatDurationSec(r.totalSec)) + '</td>' +
+          '<td class="num">免费 ' + esc(formatDurationSec(r.freeSec)) + ' / 计费 ' + esc(formatDurationSec(r.paidSec)) + '</td>' +
+          '<td class="num"><span class="cost-val' + (r.cost === null ? ' unpriced' : '') + '">' + esc(formatRmb(r.cost)) + '</span></td>' +
+          '</tr>';
+      }).join('');
+    } else {
+      dailyBody.innerHTML = shownDaily.map(function (r) {
+        var pn = PROVIDER_LABELS[r.provider] || r.provider;
+        return '<tr>' +
+          '<td style="white-space:nowrap">' + esc(r.dateKey) + '</td>' +
+          '<td><span class="model-id">' + esc(r.model) + '</span> <span class="tag">' + esc(pn) + '</span></td>' +
+          '<td class="num"><span class="skip-val">' + r.skips + ' 次</span></td>' +
+          '<td class="num">' + r.calls + ' 次</td>' +
+          '<td class="num">' + formatTokens(r.inputTokens) + ' / ' + formatTokens(r.outputTokens) + '</td>' +
+          '<td class="num"><span class="cost-val' + (r.cost === null ? ' unpriced' : '') + '">' + esc(formatRmb(r.cost)) + '</span></td>' +
+          '</tr>';
+      }).join('');
+    }
+  }
+
+  renderCustomPriceTags();
+}
+
+function setStatsRange(days) {
+  statsRangeDays = (days === 15 || days === 30) ? days : 7;
+  document.querySelectorAll('#statsRangeTabs .ftab').forEach(function (t) {
+    t.classList.toggle('active', parseInt(t.dataset.days, 10) === statsRangeDays);
+  });
+  renderAllStats();
+}
+
+function setStatsDailyType(dtype) {
+  statsDailyType = dtype === 'asr' ? 'asr' : 'llm';
+  statsDailyFilter = '';
+  document.querySelectorAll('#statsDailyTypeTabs .ftab').forEach(function (t) {
+    t.classList.toggle('active', t.dataset.dtype === statsDailyType);
+  });
+  renderAllStats();
+}
+
+function setPriceEditorType(ptype) {
+  priceEditorType = ptype === 'asr' ? 'asr' : 'llm';
+  document.querySelectorAll('#priceTypeTabs .ftab').forEach(function (t) {
+    t.classList.toggle('active', t.dataset.ptype === priceEditorType);
+  });
+  var secLlm = $('priceSectionLlm');
+  var secAsr = $('priceSectionAsr');
+  if (secLlm) secLlm.style.display = priceEditorType === 'llm' ? 'block' : 'none';
+  if (secAsr) secAsr.style.display = priceEditorType === 'asr' ? 'block' : 'none';
+}
+
+function fillPriceEditor(provider, model, isLocal) {
+  setPriceEditorType('llm');
+  var provEl = $('priceProvider');
+  var modelEl = $('priceModel');
+  var inEl = $('priceInputPerM');
+  var cacheEl = $('priceCachePerM');
+  var outEl = $('priceOutputPerM');
+  var p = (provider === 'deepseek' || provider === 'qwen' || provider === 'doubao' || provider === 'custom') ? provider : 'custom';
+  if (provEl) provEl.value = p;
+  if (modelEl) modelEl.value = String(model || '').trim();
+
+  var resolved = BSK.resolveLlmPrice(p, model, !!isLocal, llmCustomPricing);
+  if (inEl) inEl.value = resolved.known ? String(resolved.inputPerM) : '';
+  if (cacheEl) cacheEl.value = (resolved.known && resolved.cachePerM !== null && resolved.cachePerM !== undefined) ? String(resolved.cachePerM) : '';
+  if (outEl) outEl.value = resolved.known ? String(resolved.outputPerM) : '';
+}
+
+function fillAsrPriceEditor(provider, model, isLocal) {
+  setPriceEditorType('asr');
+  var provEl = $('asrPriceProvider');
+  var modelEl = $('asrPriceModel');
+  var hrEl = $('asrPricePerHour');
+  var p = (provider === 'groq' || provider === 'custom' || provider === 'local') ? provider : 'custom';
+  if (provEl) provEl.value = p;
+  if (modelEl) modelEl.value = String(model || '').trim() || '默认模型';
+
+  var resolved = BSK.resolveAsrPrice(p, model, !!isLocal || p === 'local', asrCustomPricing);
+  if (hrEl) hrEl.value = resolved.known ? String(resolved.pricePerHour) : '';
+}
+
+function fillPriceEditorWithCurrentModel() {
+  if (priceEditorType === 'asr') {
+    var ap = val('asrProvider') || 'local';
+    var am = ap === 'groq'
+      ? (val('asrGroqModel') || DEFAULTS.asrGroqModel)
+      : (ap === 'custom'
+        ? (val('asrCustomModel') || DEFAULTS.asrCustomModel)
+        : (val('asrLocalModel') || '默认模型'));
+    var asrLocal = ap === 'local' || (ap === 'custom' && BSK.isLocalEndpointUrl(val('asrCustomEndpoint')));
+    fillAsrPriceEditor(ap, am, asrLocal);
+    var hrEl = $('asrPricePerHour');
+    if (hrEl) hrEl.focus();
+    return;
+  }
+  var p = val('llmProvider') || 'deepseek';
+  var m = p === 'qwen'
+    ? (val('modelQwen') || DEFAULTS.qwenTextModel)
+    : (p === 'doubao'
+      ? (val('modelDoubao') || DEFAULTS.doubaoModel)
+      : (p === 'custom'
+        ? val('modelCustom')
+        : (val('modelDeepseek') || DEFAULTS.llmModel)));
+  var isLocal = (p === 'custom' && BSK.isLocalEndpointUrl(val('customEndpoint')))
+    || (p === 'doubao' && BSK.isLocalEndpointUrl(val('doubaoEndpoint')));
+  fillPriceEditor(p, m, isLocal);
+  var inEl = $('priceInputPerM');
+  if (inEl) inEl.focus();
+}
+
+function saveCustomModelPrice() {
+  var provider = val('priceProvider') || 'custom';
+  var model = val('priceModel');
+  if (!model) { toast('请先填写 LLM 模型名', 'error'); return; }
+
+  var inRaw = val('priceInputPerM');
+  var outRaw = val('priceOutputPerM');
+  var cacheRaw = val('priceCachePerM');
+  if (inRaw === '' || outRaw === '') {
+    toast('请填写输入单价和输出单价（免费模型可填 0）', 'error');
+    return;
+  }
+  var inputPerM = Number(inRaw);
+  var outputPerM = Number(outRaw);
+  if (!isFinite(inputPerM) || inputPerM < 0 || !isFinite(outputPerM) || outputPerM < 0) {
+    toast('单价必须为不小于 0 的有效数字', 'error');
+    return;
+  }
+  var cachePerM = null;
+  if (cacheRaw !== '') {
+    var cn = Number(cacheRaw);
+    if (!isFinite(cn) || cn < 0) {
+      toast('缓存输入单价必须为不小于 0 的有效数字', 'error');
+      return;
+    }
+    cachePerM = cn;
+  }
+
+  var mk = BSK.buildModelKey(provider, model, '未记录模型');
+  llmCustomPricing = Object.assign({}, llmCustomPricing);
+  llmCustomPricing[mk] = { inputPerM: inputPerM, cachePerM: cachePerM, outputPerM: outputPerM };
+
+  var obj = {};
+  obj[LLM_PRICING_KEY] = llmCustomPricing;
+  chrome.storage.local.set(obj, function () {
+    if (chrome.runtime && chrome.runtime.lastError) {
+      toast('❌ 单价保存失败: ' + chrome.runtime.lastError.message, 'error');
+    } else {
+      renderAllStats();
+      toast('✅ 已保存 LLM「' + model + '」单价并重算费用', 'success');
+    }
+  });
+}
+
+function deleteCustomModelPrice(mk) {
+  if (!mk || !llmCustomPricing || !llmCustomPricing[mk]) {
+    toast('该 LLM 模型当前未使用自定义单价', 'info');
+    return;
+  }
+  llmCustomPricing = Object.assign({}, llmCustomPricing);
+  delete llmCustomPricing[mk];
+  var obj = {};
+  obj[LLM_PRICING_KEY] = llmCustomPricing;
+  chrome.storage.local.set(obj, function () {
+    if (chrome.runtime && chrome.runtime.lastError) {
+      toast('❌ 恢复失败: ' + chrome.runtime.lastError.message, 'error');
+    } else {
+      renderAllStats();
+      toast('已恢复该 LLM 模型的内置参考单价', 'info');
+    }
+  });
+}
+
+function saveCustomAsrPrice() {
+  var provider = val('asrPriceProvider') || 'custom';
+  var model = val('asrPriceModel');
+  if (!model) { toast('请先填写 ASR 模型名', 'error'); return; }
+  var hrRaw = val('asrPricePerHour');
+  if (hrRaw === '') { toast('请填写每小时单价（免费模型可填 0）', 'error'); return; }
+  var pricePerHour = Number(hrRaw);
+  if (!isFinite(pricePerHour) || pricePerHour < 0) {
+    toast('单价必须为不小于 0 的有效数字', 'error');
+    return;
+  }
+
+  var mk = BSK.buildModelKey(provider, model, '默认模型');
+  asrCustomPricing = Object.assign({}, asrCustomPricing);
+  asrCustomPricing[mk] = { pricePerHour: pricePerHour };
+
+  var obj = {};
+  obj[ASR_PRICING_KEY] = asrCustomPricing;
+  chrome.storage.local.set(obj, function () {
+    if (chrome.runtime && chrome.runtime.lastError) {
+      toast('❌ ASR 单价保存失败: ' + chrome.runtime.lastError.message, 'error');
+    } else {
+      renderAllStats();
+      toast('✅ 已保存 ASR「' + model + '」单价并重算费用', 'success');
+    }
+  });
+}
+
+function deleteCustomAsrPrice(mk) {
+  if (!mk || !asrCustomPricing || !asrCustomPricing[mk]) {
+    toast('该 ASR 模型当前未使用自定义单价', 'info');
+    return;
+  }
+  asrCustomPricing = Object.assign({}, asrCustomPricing);
+  delete asrCustomPricing[mk];
+  var obj = {};
+  obj[ASR_PRICING_KEY] = asrCustomPricing;
+  chrome.storage.local.set(obj, function () {
+    if (chrome.runtime && chrome.runtime.lastError) {
+      toast('❌ 恢复失败: ' + chrome.runtime.lastError.message, 'error');
+    } else {
+      renderAllStats();
+      toast('已恢复该 ASR 模型的内置参考单价', 'info');
+    }
+  });
+}
+
+function loadAllStatsAndPricing() {
+  chrome.storage.local.get([LLM_STATS_KEY, LLM_PRICING_KEY, ASR_STATS_KEY, ASR_PRICING_KEY], function (res) {
+    if (chrome.runtime && chrome.runtime.lastError) return;
+    res = res || {};
+    var prunedLlm = BSK.pruneLlmStatsStore(res[LLM_STATS_KEY]);
+    var prunedAsr = BSK.pruneAsrStatsStore(res[ASR_STATS_KEY]);
+    llmStatsStore = prunedLlm.store;
+    asrStatsStore = prunedAsr.store;
+
+    var rawLlmP = res[LLM_PRICING_KEY];
+    var rawAsrP = res[ASR_PRICING_KEY];
+    llmCustomPricing = (rawLlmP && typeof rawLlmP === 'object' && !Array.isArray(rawLlmP)) ? rawLlmP : {};
+    asrCustomPricing = (rawAsrP && typeof rawAsrP === 'object' && !Array.isArray(rawAsrP)) ? rawAsrP : {};
+
+    var patch = {};
+    if (prunedLlm.changed) patch[LLM_STATS_KEY] = llmStatsStore;
+    if (prunedAsr.changed) patch[ASR_STATS_KEY] = asrStatsStore;
+    if (Object.keys(patch).length) chrome.storage.local.set(patch, function () {});
+
+    renderAllStats();
+  });
+}
+
+function clearAllStats() {
+  if (!confirm('确定清空本地保存的所有 LLM 与 ASR 统计记录？（不会影响自定义单价和插件设置）')) return;
+  chrome.storage.local.remove([LLM_STATS_KEY, ASR_STATS_KEY], function () {
+    if (chrome.runtime && chrome.runtime.lastError) {
+      toast('❌ 清空失败: ' + chrome.runtime.lastError.message, 'error');
+    } else {
+      llmStatsStore = { version: 1, days: {} };
+      asrStatsStore = { version: 1, days: {} };
+      statsDailyFilter = '';
+      renderAllStats();
+      toast('✅ 已清空 LLM 与 ASR 统计记录', 'success');
+    }
+  });
+}
+
 // ── 开发者选项：日志级别 & 3天缓存管理 ────────────────
 var AD_CACHE_KEY = 'bsk_ad_cache';
 var AD_CACHE_TTL = 3 * 24 * 60 * 60 * 1000;
@@ -292,11 +1200,26 @@ function syncWorkflowSubUI() {
   var sbBox = $('sponsorBlockBox');
   if (sbBox) sbBox.classList.toggle('hide', !checked('sponsorBlockEnabled'));
 
+  var asrFreeBox = $('asrFreeQuotaBox');
+  if (asrFreeBox) asrFreeBox.classList.toggle('hide', !checked('asrFreeOnly'));
+
   var curDelay = String(parseInt(val('playIntentDelaySec'), 10));
   document.querySelectorAll('#intentChips .chip').forEach(function (c) {
     c.classList.toggle('active', c.dataset.sec === curDelay);
   });
 
+  var curLimit = BSK.normalizeDailyCostLimit(val('dailyCostLimitRmb'));
+  document.querySelectorAll('#budgetChips .chip').forEach(function (c) {
+    var chipLim = BSK.normalizeDailyCostLimit(c.dataset.limit);
+    c.classList.toggle('active', chipLim === curLimit);
+  });
+
+  var curFreeMin = String(parseInt(val('asrDailyFreeMin'), 10));
+  document.querySelectorAll('#asrFreeChips .chip').forEach(function (c) {
+    c.classList.toggle('active', c.dataset.min === curFreeMin);
+  });
+
+  renderBudgetAndQuotaHints();
   updateBadges();
 }
 
@@ -322,6 +1245,7 @@ function setAsrProvider(ap) {
   if (secL) secL.style.display = ap === 'local' ? 'block' : 'none';
   if (secG) secG.style.display = ap === 'groq' ? 'block' : 'none';
   if (secC) secC.style.display = ap === 'custom' ? 'block' : 'none';
+  renderBudgetAndQuotaHints();
   updateBadges();
 }
 
@@ -838,6 +1762,7 @@ function applyConfigToForm(data) {
   $('playIntentDelaySec').value     = Math.max(0, Math.min(120, parseInt(get('playIntentDelaySec'), 10) || 0));
   $('skipShortVideo').checked       = get('skipShortVideo') === true;
   $('shortVideoMaxSec').value       = Math.max(10, Math.min(3600, parseInt(get('shortVideoMaxSec'), 10) || 90));
+  $('dailyCostLimitRmb').value      = BSK.normalizeDailyCostLimit(get('dailyCostLimitRmb'));
   $('sponsorBlockEnabled').checked  = get('sponsorBlockEnabled') === true;
   $('sponsorBlockServer').value     = String(get('sponsorBlockServer') || '');
   $('pinnedCommentEnabled').checked = get('pinnedCommentEnabled') !== false;
@@ -846,6 +1771,8 @@ function applyConfigToForm(data) {
 
   $('asrEnabled').checked           = (get('llmEnabled') !== false) && (get('asrEnabled') === true);
   $('asrPrecheckEnabled').checked   = get('asrPrecheckEnabled') !== false;
+  $('asrFreeOnly').checked          = get('asrFreeOnly') === true;
+  $('asrDailyFreeMin').value        = Math.max(1, Math.min(1440, parseInt(get('asrDailyFreeMin'), 10) || DEFAULTS.asrDailyFreeMin));
   $('asrMaxDurationMin').value      = Math.max(0, Math.min(300, parseInt(get('asrMaxDurationMin'), 10) || 0));
   $('asrLanguage').value            = String(get('asrLanguage'));
   $('asrLocalEndpoint').value       = get('asrLocalEndpoint');
@@ -935,6 +1862,7 @@ function loadConfig() {
   });
   loadSponsorStats();
   loadAdCacheInfo();
+  loadAllStatsAndPricing();
 }
 
 // ── 保存 ──────────────────────────────────────────────
@@ -971,16 +1899,31 @@ function saveConfig() {
     return;
   }
 
+  var limitStr = val('dailyCostLimitRmb');
+  var dailyCostLimitRmb = -1;
+  if (limitStr !== '') {
+    var limitNum = Number(limitStr);
+    if (!isFinite(limitNum)) {
+      toast('单日总费用上限必须为数字（-1 表示无上限）', 'error');
+      return;
+    }
+    dailyCostLimitRmb = BSK.normalizeDailyCostLimit(limitNum);
+  }
+
   var intentRaw = parseInt(val('playIntentDelaySec'), 10);
   var playIntentDelaySec = isFinite(intentRaw) ? Math.max(0, Math.min(120, intentRaw)) : DEFAULTS.playIntentDelaySec;
   var shortRaw = parseInt(val('shortVideoMaxSec'), 10);
   var shortVideoMaxSec = isFinite(shortRaw) ? Math.max(10, Math.min(3600, shortRaw)) : DEFAULTS.shortVideoMaxSec;
   var asrMaxRaw = parseInt(val('asrMaxDurationMin'), 10);
   var asrMaxDurationMin = isFinite(asrMaxRaw) ? Math.max(0, Math.min(300, asrMaxRaw)) : DEFAULTS.asrMaxDurationMin;
+  var asrFreeMinRaw = parseInt(val('asrDailyFreeMin'), 10);
+  var asrDailyFreeMin = isFinite(asrFreeMinRaw) ? Math.max(1, Math.min(1440, asrFreeMinRaw)) : DEFAULTS.asrDailyFreeMin;
 
   $('playIntentDelaySec').value = playIntentDelaySec;
   $('shortVideoMaxSec').value = shortVideoMaxSec;
+  $('dailyCostLimitRmb').value = dailyCostLimitRmb;
   $('asrMaxDurationMin').value = asrMaxDurationMin;
+  $('asrDailyFreeMin').value = asrDailyFreeMin;
 
   var elPrompt = $('llmPrompt');
   if (elPrompt) promptDrafts[currentPromptMode] = elPrompt.value;
@@ -995,6 +1938,7 @@ function saveConfig() {
     playIntentDelaySec:   playIntentDelaySec,
     skipShortVideo:       checked('skipShortVideo'),
     shortVideoMaxSec:     shortVideoMaxSec,
+    dailyCostLimitRmb:    dailyCostLimitRmb,
     sponsorBlockEnabled:  sbEnabled,
     sponsorBlockServer:   sbServer,
     pinnedCommentEnabled: checked('pinnedCommentEnabled'),
@@ -1006,6 +1950,8 @@ function saveConfig() {
     asrPrecheckEnabled:   checked('asrPrecheckEnabled'),
     asrMaxDurationMin:    asrMaxDurationMin,
     asrLanguage:          val('asrLanguage'),
+    asrFreeOnly:          checked('asrFreeOnly'),
+    asrDailyFreeMin:      asrDailyFreeMin,
     asrLocalEndpoint:     asrLocalEp || DEFAULTS.asrLocalEndpoint,
     asrLocalApiKey:       val('asrLocalApiKey'),
     asrLocalModel:        val('asrLocalModel'),
@@ -1287,15 +2233,30 @@ document.addEventListener('DOMContentLoaded', function () {
     btn.addEventListener('click', function () { switchSection(btn.dataset.section); });
   });
 
-  // 播放意图快捷芯片
+  // 播放意图、单日费用上限、ASR 免费额度快捷芯片
   document.querySelectorAll('#intentChips .chip').forEach(function (chip) {
     chip.addEventListener('click', function () {
       $('playIntentDelaySec').value = chip.dataset.sec;
       syncWorkflowSubUI();
     });
   });
+  document.querySelectorAll('#budgetChips .chip').forEach(function (chip) {
+    chip.addEventListener('click', function () {
+      $('dailyCostLimitRmb').value = chip.dataset.limit;
+      syncWorkflowSubUI();
+    });
+  });
+  document.querySelectorAll('#asrFreeChips .chip').forEach(function (chip) {
+    chip.addEventListener('click', function () {
+      $('asrDailyFreeMin').value = chip.dataset.min;
+      syncWorkflowSubUI();
+    });
+  });
 
   $('playIntentDelaySec').addEventListener('input', syncWorkflowSubUI);
+  $('dailyCostLimitRmb').addEventListener('input', syncWorkflowSubUI);
+  $('asrFreeOnly').addEventListener('change', syncWorkflowSubUI);
+  $('asrDailyFreeMin').addEventListener('input', syncWorkflowSubUI);
   $('workflowEnabled').addEventListener('change', updateBadges);
   $('llmEnabled').addEventListener('change', function () {
     syncLlmAsrCoupling(true);
@@ -1316,12 +2277,113 @@ document.addEventListener('DOMContentLoaded', function () {
   });
   $('clearAdCacheBtn').addEventListener('click', clearAdCache);
 
+  // LLM & ASR 费用与统计：7/15/30 天切换、明细切换、改价与清空
+  document.querySelectorAll('#statsRangeTabs .ftab').forEach(function (t) {
+    t.addEventListener('click', function () { setStatsRange(parseInt(t.dataset.days, 10)); });
+  });
+  document.querySelectorAll('#statsDailyTypeTabs .ftab').forEach(function (t) {
+    t.addEventListener('click', function () { setStatsDailyType(t.dataset.dtype); });
+  });
+  document.querySelectorAll('#priceTypeTabs .ftab').forEach(function (t) {
+    t.addEventListener('click', function () { setPriceEditorType(t.dataset.ptype); });
+  });
+  $('clearLlmStatsBtn').addEventListener('click', clearAllStats);
+  $('statsDailyModelFilter').addEventListener('change', function () {
+    statsDailyFilter = this.value || '';
+    renderAllStats();
+  });
+  $('statsModelTableBody').addEventListener('click', function (e) {
+    var btn = e.target.closest && e.target.closest('button[data-edit-model]');
+    if (!btn) return;
+    var mk = btn.dataset.editModel || '';
+    var parts = mk.split('::');
+    var provider = parts[0] || 'custom';
+    var model = parts.slice(1).join('::');
+    var agg = aggregateLlmStats(llmStatsStore, statsRangeDays, llmCustomPricing);
+    var matched = agg.modelRows.filter(function (r) { return r.modelKey === mk; })[0];
+    fillPriceEditor(provider, model, matched ? matched.isLocal : false);
+    var card = $('priceEditorCard');
+    if (card && card.scrollIntoView) card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    var inEl = $('priceInputPerM');
+    if (inEl) inEl.focus();
+  });
+  $('statsAsrTableBody').addEventListener('click', function (e) {
+    var btn = e.target.closest && e.target.closest('button[data-edit-asr]');
+    if (!btn) return;
+    var mk = btn.dataset.editAsr || '';
+    var parts = mk.split('::');
+    var provider = parts[0] || 'custom';
+    var model = parts.slice(1).join('::');
+    var agg = aggregateAsrStats(asrStatsStore, statsRangeDays, asrCustomPricing);
+    var matched = agg.modelRows.filter(function (r) { return r.modelKey === mk; })[0];
+    fillAsrPriceEditor(provider, model, matched ? matched.isLocal : false);
+    var card = $('priceEditorCard');
+    if (card && card.scrollIntoView) card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    var hrEl = $('asrPricePerHour');
+    if (hrEl) hrEl.focus();
+  });
+  $('priceFillCurrentBtn').addEventListener('click', fillPriceEditorWithCurrentModel);
+  $('savePriceBtn').addEventListener('click', saveCustomModelPrice);
+  $('resetOnePriceBtn').addEventListener('click', function () {
+    var model = val('priceModel');
+    if (!model) { toast('请先选择或填写 LLM 模型名', 'error'); return; }
+    var provider = val('priceProvider') || 'custom';
+    var mk = BSK.buildModelKey(provider, model, '未记录模型');
+    var agg = aggregateLlmStats(llmStatsStore, 30, llmCustomPricing);
+    var matched = agg.modelRows.filter(function (r) { return r.modelKey === mk; })[0];
+    var isLoc = (matched && matched.isLocal) || (provider === 'custom' && BSK.isLocalEndpointUrl(val('customEndpoint')));
+    deleteCustomModelPrice(mk);
+    fillPriceEditor(provider, model, isLoc);
+  });
+  $('customPriceList').addEventListener('click', function (e) {
+    var btn = e.target.closest && e.target.closest('button[data-del-price]');
+    if (!btn) return;
+    deleteCustomModelPrice(btn.dataset.delPrice || '');
+  });
+  $('saveAsrPriceBtn').addEventListener('click', saveCustomAsrPrice);
+  $('resetOneAsrPriceBtn').addEventListener('click', function () {
+    var model = val('asrPriceModel');
+    if (!model) { toast('请先选择或填写 ASR 模型名', 'error'); return; }
+    var provider = val('asrPriceProvider') || 'custom';
+    var mk = BSK.buildModelKey(provider, model, '默认模型');
+    var agg = aggregateAsrStats(asrStatsStore, 30, asrCustomPricing);
+    var matched = agg.modelRows.filter(function (r) { return r.modelKey === mk; })[0];
+    var isLoc = provider === 'local' || (matched && matched.isLocal) || (provider === 'custom' && BSK.isLocalEndpointUrl(val('asrCustomEndpoint')));
+    deleteCustomAsrPrice(mk);
+    fillAsrPriceEditor(provider, model, isLoc);
+  });
+  $('customAsrPriceList').addEventListener('click', function (e) {
+    var btn = e.target.closest && e.target.closest('button[data-del-asr-price]');
+    if (!btn) return;
+    deleteCustomAsrPrice(btn.dataset.delAsrPrice || '');
+  });
+
   if (chrome.storage && chrome.storage.onChanged) {
     chrome.storage.onChanged.addListener(function (changes, areaName) {
       if (areaName !== 'local' || !changes) return;
       if (changes[SB_SKIP_COUNT_KEY]) renderSponsorSkipCount(changes[SB_SKIP_COUNT_KEY].newValue);
       if (changes[SB_SUBMIT_COUNT_KEY]) renderSponsorSubmitCount(changes[SB_SUBMIT_COUNT_KEY].newValue);
       if (changes[AD_CACHE_KEY]) renderAdCacheInfo(changes[AD_CACHE_KEY].newValue);
+      var statsChanged = false;
+      if (changes[LLM_STATS_KEY]) {
+        llmStatsStore = BSK.pruneLlmStatsStore(changes[LLM_STATS_KEY].newValue).store;
+        statsChanged = true;
+      }
+      if (changes[LLM_PRICING_KEY]) {
+        var np = changes[LLM_PRICING_KEY].newValue;
+        llmCustomPricing = (np && typeof np === 'object' && !Array.isArray(np)) ? np : {};
+        statsChanged = true;
+      }
+      if (changes[ASR_STATS_KEY]) {
+        asrStatsStore = BSK.pruneAsrStatsStore(changes[ASR_STATS_KEY].newValue).store;
+        statsChanged = true;
+      }
+      if (changes[ASR_PRICING_KEY]) {
+        var ap = changes[ASR_PRICING_KEY].newValue;
+        asrCustomPricing = (ap && typeof ap === 'object' && !Array.isArray(ap)) ? ap : {};
+        statsChanged = true;
+      }
+      if (statsChanged) renderAllStats();
     });
   }
 

@@ -216,6 +216,61 @@
     .test-out.ok{background:#0d2011;border:1px solid var(--grn);color:#8dce9a}
     .test-out.err{background:#200d0d;border:1px solid var(--red);color:#f39c9c}
 
+    /* ── 费用与统计表格 ──────────────────────────────── */
+    .stats-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:14px}
+    .stats-bar .ftabs{margin-bottom:0}
+    .stats-bar-r{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+    .range-span{font-size:12px;color:var(--mu);font-variant-numeric:tabular-nums}
+    .kpi-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-bottom:14px}
+    .kpi{background:var(--bg);border:1px solid var(--bdr2);border-radius:10px;padding:12px 13px}
+    .kpi-lbl{font-size:11.5px;color:var(--mu);margin-bottom:5px}
+    .kpi-val{font-size:18px;font-weight:700;color:var(--tx);font-variant-numeric:tabular-nums;line-height:1.25}
+    .kpi-val.ac{color:var(--ac)}
+    .kpi-val.grn{color:var(--grn)}
+    .kpi-sub{font-size:11px;color:var(--mu);margin-top:4px;line-height:1.4;font-variant-numeric:tabular-nums}
+    .tbl-wrap{overflow-x:auto;border:1px solid var(--bdr2);border-radius:9px;background:var(--bg)}
+    .tbl-wrap.scroll-y{max-height:290px;overflow-y:auto}
+    .data-tbl{width:100%;border-collapse:collapse;font-size:12px;font-variant-numeric:tabular-nums}
+    .data-tbl th,.data-tbl td{padding:9px 11px;border-bottom:1px solid var(--bdr2);text-align:left;vertical-align:middle}
+    .data-tbl thead th{position:sticky;top:0;background:var(--sur2);color:var(--mu);font-size:11px;font-weight:600;white-space:nowrap;z-index:2}
+    .data-tbl tbody tr:hover{background:rgba(255,255,255,.025)}
+    .data-tbl tbody tr:last-child td{border-bottom:none}
+    .data-tbl tfoot td{background:rgba(0,161,214,.06);border-top:1px solid var(--bdr);border-bottom:none;font-weight:600;color:var(--tx)}
+    .data-tbl .num{text-align:right;white-space:nowrap}
+    .model-cell{display:flex;flex-direction:column;gap:3px;min-width:140px}
+    .model-id{font-family:ui-monospace,Consolas,monospace;font-size:12px;font-weight:600;color:var(--tx);word-break:break-all}
+    .model-tags{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+    .tag{font-size:10px;padding:1px 6px;border-radius:99px;background:rgba(255,255,255,.07);color:var(--mu);white-space:nowrap}
+    .tag.ac{background:rgba(0,161,214,.14);color:var(--ac)}
+    .tag.grn{background:rgba(63,185,80,.14);color:var(--grn)}
+    .tag.warn{background:rgba(210,153,34,.15);color:var(--warn)}
+    .skip-val{font-weight:700;color:var(--ac)}
+    .cost-val{font-weight:600;color:var(--tx)}
+    .cost-val.unpriced{color:var(--warn);font-weight:500}
+    .tbl-empty{padding:24px 14px !important;text-align:center !important;color:var(--mu);line-height:1.65}
+    .btn-link{background:none;border:none;color:var(--ac);font-family:inherit;font-size:11.5px;cursor:pointer;padding:2px 6px;border-radius:5px;transition:background .15s;white-space:nowrap}
+    .btn-link:hover{background:rgba(0,161,214,.14)}
+    .filter-sel{width:auto;min-width:170px;padding:5px 9px;font-size:12px}
+    .price-grid{display:grid;grid-template-columns:126px minmax(0,1.4fr) repeat(3,minmax(0,1fr));gap:10px;align-items:end}
+    .price-grid-asr{display:grid;grid-template-columns:140px minmax(0,1.6fr) minmax(0,1fr);gap:10px;align-items:end}
+    .price-acts{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:12px}
+    .price-tags{display:flex;flex-wrap:wrap;gap:7px;margin-top:12px}
+    .price-pill{display:inline-flex;align-items:center;gap:6px;padding:4px 9px;border-radius:7px;background:var(--bg);border:1px solid var(--bdr);font-size:11.5px;color:var(--tx)}
+    .price-pill .pm{font-family:ui-monospace,Consolas,monospace;color:var(--ac)}
+    .price-pill .px{background:none;border:none;color:var(--mu);cursor:pointer;font-size:13px;line-height:1;padding:0 2px}
+    .price-pill .px:hover{color:var(--red)}
+    .budget-strip{
+      background:var(--bg);border:1px solid var(--bdr2);border-radius:10px;
+      padding:11px 13px;margin-bottom:14px;display:flex;flex-direction:column;gap:8px;
+    }
+    .budget-top{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;font-size:12px}
+    .budget-top .b-main{color:var(--tx);font-weight:500;font-variant-numeric:tabular-nums}
+    .budget-top .b-sub{color:var(--mu);font-size:11.5px;font-variant-numeric:tabular-nums}
+    .budget-bar{height:5px;border-radius:99px;background:rgba(255,255,255,.08);overflow:hidden}
+    .budget-fill{height:100%;width:0;border-radius:99px;background:var(--ac);transition:width .25s ease}
+    .budget-fill.warn{background:var(--warn)}
+    .budget-fill.over{background:var(--red)}
+
     /* ── 按钮与提示 ──────────────────────────────────── */
     .btn{
       padding:9px 16px;border-radius:8px;font-size:13px;font-weight:600;border:none;
@@ -249,6 +304,8 @@
       .nav-btn{flex:1 1 46%}
       .side-acts{flex-direction:row}
       .grid-2{grid-template-columns:1fr}
+      .kpi-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+      .price-grid,.price-grid-asr{grid-template-columns:1fr 1fr}
     }
   </style>
 </head>
@@ -262,7 +319,7 @@
       <div>
         <div class="brand-title">
           <h1>B站跳广告</h1>
-          <span class="ver">v1.6</span>
+          <span class="ver">v1.7</span>
         </div>
         <div class="brand-sub">纯浏览器扩展 · 商单识别</div>
       </div>
@@ -284,6 +341,10 @@
       <button type="button" class="nav-btn" data-section="prompt">
         <span class="nav-left"><span class="nav-ico">📝</span><span>提示词管理</span></span>
         <span class="badge" id="badgePrompt">纯字幕</span>
+      </button>
+      <button type="button" class="nav-btn" data-section="stats">
+        <span class="nav-left"><span class="nav-ico">📊</span><span>费用与统计</span></span>
+        <span class="badge" id="badgeStats">0 次</span>
       </button>
       <button type="button" class="nav-btn" data-section="dev">
         <span class="nav-left"><span class="nav-ico">🛠️</span><span>开发者选项</span></span>
@@ -364,6 +425,26 @@
             </div>
             <p class="hint">默认关闭。开启后，短于设定秒数的视频将直接跳过检测，不再调用 ASR 或 LLM。</p>
           </div>
+        </div>
+
+        <div class="subcard" style="margin-top:14px">
+          <div class="subcard-hd">
+            <span class="lbl">单日总费用上限（LLM + ASR 合并控制）</span>
+            <span class="unit" id="workflowBudgetStatus">今日已用 ¥0.00</span>
+          </div>
+          <div class="inline-num">
+            <span class="unit">单日最高</span>
+            <input type="number" id="dailyCostLimitRmb" min="-1" step="0.01" value="-1">
+            <span class="unit">元 / 天（<code>-1</code> = 无上限）</span>
+          </div>
+          <div class="chips" id="budgetChips">
+            <button type="button" class="chip" data-limit="-1">-1 无上限</button>
+            <button type="button" class="chip" data-limit="0.04">¥0.04 / 天</button>
+            <button type="button" class="chip" data-limit="0.1">¥0.10 / 天</button>
+            <button type="button" class="chip" data-limit="0.5">¥0.50 / 天</button>
+            <button type="button" class="chip" data-limit="1">¥1.00 / 天</button>
+          </div>
+          <p class="hint">按自然日统一统计 LLM 与付费云端 ASR 合计费用；达到或预估超出上限时自动暂停付费调用。SponsorBlock、3 天本地缓存、本地免费模型（¥0）以及云端 ASR 每日免费额度内均不受此上限影响。</p>
         </div>
       </div>
 
@@ -465,6 +546,32 @@
           <label class="sw"><input type="checkbox" id="asrPrecheckEnabled"><span class="sl"></span></label>
         </div>
 
+        <div class="trow">
+          <div>
+            <div class="lbl">云端 ASR 不额外扣费（仅使用每日免费额度）</div>
+            <div class="sub">仅对云端 ASR（Groq / 自定义云端）生效；开启后超出每日免费时长即停止调用，绝不产生额外扣费；本地 ASR 始终免费不限额</div>
+          </div>
+          <label class="sw"><input type="checkbox" id="asrFreeOnly"><span class="sl"></span></label>
+        </div>
+
+        <div class="collapse-box hide" id="asrFreeQuotaBox" style="margin-top:0;margin-bottom:10px">
+          <div class="subcard-hd" style="margin-bottom:8px">
+            <span class="lbl" style="font-size:12.5px">云端 ASR 每日免费额度</span>
+            <span class="unit" id="asrFreeQuotaStatus">今日已用 0.0 / 120 分钟</span>
+          </div>
+          <div class="inline-num">
+            <input type="number" id="asrDailyFreeMin" min="1" max="1440" step="10" value="120">
+            <span class="unit">分钟 / 天</span>
+          </div>
+          <div class="chips" id="asrFreeChips" style="margin-top:8px">
+            <button type="button" class="chip" data-min="30">30 分钟</button>
+            <button type="button" class="chip" data-min="60">60 分钟</button>
+            <button type="button" class="chip" data-min="120">120 分钟（2h）</button>
+            <button type="button" class="chip" data-min="480">480 分钟（Groq 8h）</button>
+          </div>
+          <p class="hint">在免费额度内的云端转写记为 ¥0 且不占用单日总费用上限；若“今日已用 + 当前视频时长”将超过每日免费额度，将在下载音频前直接跳过转写。</p>
+        </div>
+
         <div class="grid-2" style="margin-top:14px">
           <div class="field" style="margin-bottom:0">
             <label>允许转写的最大视频时长（分钟）</label>
@@ -516,7 +623,7 @@
         <!-- Groq 云端 ASR -->
         <div id="asr-sec-groq" style="display:none">
           <div class="info-note">
-            ⚡ Groq 提供 <code>whisper-large-v3-turbo</code> 免费额度（每天 2 小时音频、每小时 30 分钟），原生返回精确分段时间戳，10 分钟音频仅需约 3 秒；需可访问 Groq 网络。
+            ⚡ Groq 提供 <code>whisper-large-v3-turbo</code> 免费层额度（官方每小时 2 小时 / 每日最高 8 小时音频，实际以账号控制台限额为准），原生返回精确分段时间戳，10 分钟音频仅需约 3 秒；建议配合上方「云端 ASR 不额外扣费」使用。
           </div>
           <div class="field">
             <label>Groq API Key <span class="req">*</span></label>
@@ -733,7 +840,221 @@
       </div>
     </section>
 
-    <!-- ══ Panel 5: 开发者选项 ══ -->
+    <!-- ══ Panel 5: 费用与统计 ══ -->
+    <section class="panel" id="panel-stats">
+      <div class="panel-hd">
+        <h2><span>📊</span> LLM 与 ASR 费用统计</h2>
+        <p>按不同模型分别统计 LLM 跳过次数、ASR 转写时长与估算费用，支持近 7 / 15 / 30 天切换与单日总费用上限监控；数据按自然日存本地，最久保留 30 天</p>
+      </div>
+
+      <div class="card">
+        <div class="stats-bar">
+          <div class="ftabs" id="statsRangeTabs">
+            <button type="button" class="ftab active" data-days="7">近 7 天</button>
+            <button type="button" class="ftab" data-days="15">近 15 天</button>
+            <button type="button" class="ftab" data-days="30">近 30 天</button>
+          </div>
+          <div class="stats-bar-r">
+            <span class="range-span" id="statsRangeSpan">—</span>
+            <button type="button" class="btn btn-s btn-sm" id="clearLlmStatsBtn">🗑️ 清空统计</button>
+          </div>
+        </div>
+
+        <div class="budget-strip">
+          <div class="budget-top">
+            <span class="b-main" id="todayBudgetText">今日合计费用：¥0.00 · 未设单日上限（-1）</span>
+            <span class="b-sub" id="todayFreeAsrText">今日 ASR 时长：0.0 分钟</span>
+          </div>
+          <div class="budget-bar" id="todayBudgetBarWrap" style="display:none">
+            <div class="budget-fill" id="todayBudgetBar"></div>
+          </div>
+        </div>
+
+        <div class="kpi-grid">
+          <div class="kpi">
+            <div class="kpi-lbl">LLM 有效跳过</div>
+            <div class="kpi-val ac" id="kpiLlmSkips">0 次</div>
+            <div class="kpi-sub" id="kpiLlmCallsSub">分析调用 0 次</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-lbl">ASR 语音转写</div>
+            <div class="kpi-val" id="kpiAsrCalls">0 次</div>
+            <div class="kpi-sub" id="kpiAsrDurSub">共 0.0 分钟（免费 0.0 分）</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-lbl">区间合计费用</div>
+            <div class="kpi-val grn" id="kpiTotalCost">¥0.00</div>
+            <div class="kpi-sub" id="kpiCostSub">LLM ¥0.00 · ASR ¥0.00</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-lbl">日均合计费用</div>
+            <div class="kpi-val" id="kpiDailyAvg">¥0.00 / 天</div>
+            <div class="kpi-sub" id="kpiDailyAvgSub">按近 7 天均值</div>
+          </div>
+        </div>
+
+        <div class="ctitle" style="margin-bottom:10px">
+          <span class="ctitle-l">LLM 分模型汇总表 <span class="unit" id="kpiTokensInline" style="font-weight:400;text-transform:none;letter-spacing:0"></span></span>
+          <span class="unit">单价单位：元 / 百万 Tokens（入 / 出）</span>
+        </div>
+        <div class="tbl-wrap">
+          <table class="data-tbl">
+            <thead>
+              <tr>
+                <th>模型 / 供应商</th>
+                <th class="num">跳过次数</th>
+                <th class="num">分析调用</th>
+                <th class="num">输入 / 输出 Token</th>
+                <th class="num">单价（¥/1M）</th>
+                <th class="num">区间费用</th>
+                <th class="num">单次跳过均价</th>
+                <th class="num">操作</th>
+              </tr>
+            </thead>
+            <tbody id="statsModelTableBody">
+              <tr><td colspan="8" class="tbl-empty">暂无 LLM 统计记录</td></tr>
+            </tbody>
+            <tfoot id="statsModelTableFoot"></tfoot>
+          </table>
+        </div>
+        <p class="hint warn" id="statsUnpricedNote" style="display:none;margin-top:8px"></p>
+        <p class="hint" style="margin-top:8px">统计规则：LLM 跳过仅统计 AI 识别触发的有效跳过（撤回扣减、同视频 3 天缓存回拉不重复计数；SponsorBlock 跳过计在「工作流与过滤」）。数据仅存本地，超出 30 天自动清理。</p>
+      </div>
+
+      <div class="card">
+        <div class="ctitle" style="margin-bottom:10px">
+          <span class="ctitle-l">ASR 分模型汇总表</span>
+          <span class="unit">单价单位：元 / 小时音频（本地与免费额度内计 ¥0）</span>
+        </div>
+        <div class="tbl-wrap">
+          <table class="data-tbl">
+            <thead>
+              <tr>
+                <th>模型 / 通道</th>
+                <th class="num">转写次数</th>
+                <th class="num">总时长</th>
+                <th class="num">免费 / 计费时长</th>
+                <th class="num">单价（¥/小时）</th>
+                <th class="num">区间费用</th>
+                <th class="num">操作</th>
+              </tr>
+            </thead>
+            <tbody id="statsAsrTableBody">
+              <tr><td colspan="7" class="tbl-empty">暂无 ASR 转写记录</td></tr>
+            </tbody>
+            <tfoot id="statsAsrTableFoot"></tfoot>
+          </table>
+        </div>
+        <p class="hint warn" id="statsAsrUnpricedNote" style="display:none;margin-top:8px"></p>
+      </div>
+
+      <div class="card">
+        <div class="stats-bar" style="margin-bottom:10px">
+          <div class="ftabs" id="statsDailyTypeTabs">
+            <button type="button" class="ftab active" data-dtype="llm">LLM 按日明细</button>
+            <button type="button" class="ftab" data-dtype="asr">ASR 按日明细</button>
+          </div>
+          <select id="statsDailyModelFilter" class="filter-sel" aria-label="按模型筛选按日明细">
+            <option value="">全部模型</option>
+          </select>
+        </div>
+        <div class="tbl-wrap scroll-y">
+          <table class="data-tbl">
+            <thead id="statsDailyTableHead">
+              <tr>
+                <th>日期</th>
+                <th>模型</th>
+                <th class="num">跳过次数</th>
+                <th class="num">分析调用</th>
+                <th class="num">输入 / 输出 Token</th>
+                <th class="num">当日费用</th>
+              </tr>
+            </thead>
+            <tbody id="statsDailyTableBody">
+              <tr><td colspan="6" class="tbl-empty">所选时间范围内暂无记录</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card" id="priceEditorCard">
+        <div class="ctitle">
+          <span class="ctitle-l">模型单价配置</span>
+          <button type="button" class="btn btn-s btn-sm" id="priceFillCurrentBtn">填入当前配置模型</button>
+        </div>
+        <div class="ftabs" id="priceTypeTabs">
+          <button type="button" class="ftab active" data-ptype="llm">🤖 LLM 单价（¥ / 百万 Tokens）</button>
+          <button type="button" class="ftab" data-ptype="asr">🎙️ ASR 单价（¥ / 小时音频）</button>
+        </div>
+
+        <div id="priceSectionLlm">
+          <div class="price-grid">
+            <div class="field" style="margin-bottom:0">
+              <label>供应商</label>
+              <select id="priceProvider">
+                <option value="qwen">阿里云百炼</option>
+                <option value="deepseek">DeepSeek</option>
+                <option value="doubao">火山引擎</option>
+                <option value="custom">自定义接口</option>
+              </select>
+            </div>
+            <div class="field" style="margin-bottom:0">
+              <label>模型名 <span class="req">*</span></label>
+              <input type="text" id="priceModel" placeholder="例如 qwen3.5-35b-a3b / deepseek-flash" autocomplete="off" spellcheck="false">
+            </div>
+            <div class="field" style="margin-bottom:0">
+              <label>输入单价（¥/1M）</label>
+              <input type="number" id="priceInputPerM" min="0" step="0.01" placeholder="0.40">
+            </div>
+            <div class="field" style="margin-bottom:0">
+              <label>缓存输入（可选）</label>
+              <input type="number" id="priceCachePerM" min="0" step="0.01" placeholder="留空同输入">
+            </div>
+            <div class="field" style="margin-bottom:0">
+              <label>输出单价（¥/1M）</label>
+              <input type="number" id="priceOutputPerM" min="0" step="0.01" placeholder="3.20">
+            </div>
+          </div>
+          <div class="price-acts">
+            <button type="button" class="btn btn-p btn-sm" id="savePriceBtn">保存 LLM 单价</button>
+            <button type="button" class="btn btn-s btn-sm" id="resetOnePriceBtn">恢复内置参考价</button>
+            <span class="hint" style="margin-top:0">修改后立即重算近 30 天内全部 LLM 费用与今日单日额度</span>
+          </div>
+          <div class="price-tags" id="customPriceList"></div>
+        </div>
+
+        <div id="priceSectionAsr" style="display:none">
+          <div class="price-grid-asr">
+            <div class="field" style="margin-bottom:0">
+              <label>ASR 通道</label>
+              <select id="asrPriceProvider">
+                <option value="groq">Groq 云端</option>
+                <option value="custom">自定义云端</option>
+                <option value="local">本地 ASR</option>
+              </select>
+            </div>
+            <div class="field" style="margin-bottom:0">
+              <label>ASR 模型名 <span class="req">*</span></label>
+              <input type="text" id="asrPriceModel" placeholder="例如 whisper-large-v3-turbo / whisper-1" autocomplete="off" spellcheck="false">
+            </div>
+            <div class="field" style="margin-bottom:0">
+              <label>音频单价（¥/小时）</label>
+              <input type="number" id="asrPricePerHour" min="0" step="0.01" placeholder="0.29">
+            </div>
+          </div>
+          <div class="price-acts">
+            <button type="button" class="btn btn-p btn-sm" id="saveAsrPriceBtn">保存 ASR 单价</button>
+            <button type="button" class="btn btn-s btn-sm" id="resetOneAsrPriceBtn">恢复内置参考价</button>
+            <span class="hint" style="margin-top:0">仅对计费时长生效；本地 ASR 与开启「不额外扣费」后的免费额度始终按 ¥0 计</span>
+          </div>
+          <div class="price-tags" id="customAsrPriceList"></div>
+        </div>
+
+        <p class="hint" style="margin-top:10px">内置参考价基于各平台标准目录原价估算（不含新人免费额度、资源包、阶梯价或峰谷折扣）；点击表格中对应模型的「改价」可填入实际单价，单日总费用上限也会同步采用你的自定义单价。</p>
+      </div>
+    </section>
+
+    <!-- ══ Panel 6: 开发者选项 ══ -->
     <section class="panel" id="panel-dev">
       <div class="panel-hd">
         <h2><span>🛠️</span> 开发者选项</h2>
@@ -762,13 +1083,14 @@
           </div>
           <button type="button" class="btn btn-s btn-sm" id="clearAdCacheBtn">🗑️ 清理 3 天缓存</button>
         </div>
-        <p class="hint" style="margin-top:10px">仅清理本插件保存在 <code>chrome.storage.local</code> 的视频广告分析缓存（<code>bsk_ad_cache</code>），清理后刷新或重新进入视频会重新触发检测；不会影响 API Key、插件设置、SponsorBlock 计数或 B 站自身数据。</p>
+        <p class="hint" style="margin-top:10px">仅清理本插件保存在 <code>chrome.storage.local</code> 的视频广告分析缓存（<code>bsk_ad_cache</code>），清理后刷新或重新进入视频会重新触发检测；不会影响 API Key、插件设置、SponsorBlock 计数、LLM/ASR 费用统计或 B 站自身数据。</p>
       </div>
     </section>
 
   </main>
 </div>
 <div id="toast"></div>
+<script src="stats_shared.js"></script>
 <script src="options.js"></script>
 </body>
 </html>

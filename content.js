@@ -1,4 +1,4 @@
-// B站跳广告插件 content.js v11.0
+// B站跳广告插件 content.js v12.0
 (function () {
   'use strict';
 
@@ -365,6 +365,381 @@
     return adjustLocalCounter(SB_SUBMIT_COUNT_KEY, delta);
   }
 
+  // ── LLM / ASR 统计、免费额度与统一单日费用控制（依赖 stats_shared.js，最久保留 30 天）──
+  var BSK = window.BSKStats;
+  var LLM_STATS_KEY            = BSK ? BSK.LLM_STATS_KEY : 'bsk_llm_stats';
+  var LLM_PRICING_KEY          = BSK ? BSK.LLM_PRICING_KEY : 'bsk_llm_pricing';
+  var ASR_STATS_KEY            = BSK ? BSK.ASR_STATS_KEY : 'bsk_asr_stats';
+  var ASR_PRICING_KEY          = BSK ? BSK.ASR_PRICING_KEY : 'bsk_asr_pricing';
+  var LLM_STATS_RETENTION_DAYS = BSK ? BSK.RETENTION_DAYS : 30;
+  var _llmStatsQueue           = Promise.resolve();
+  var _asrStatsQueue           = Promise.resolve();
+
+  function getLocalDateKey(ts) {
+    return BSK.getLocalDateKey(ts);
+  }
+
+  function getDateKeyDaysAgo(daysAgo, baseDate) {
+    return BSK.getDateKeyDaysAgo(daysAgo, baseDate);
+  }
+
+  function isLocalEndpointUrl(rawUrl) {
+    return BSK.isLocalEndpointUrl(rawUrl);
+  }
+
+  function buildLlmModelKey(provider, model) {
+    return BSK.buildModelKey(provider, model, '未记录模型');
+  }
+
+  function resolveLlmMeta(cfg) {
+    cfg = cfg || {};
+    var provider = cfg.llmProvider || 'deepseek';
+    if (provider === 'custom') {
+      var apiFormat = cfg.customApiFormat === 'anthropic' ? 'anthropic' : 'openai';
+      var ep = normalizeEndpoint(cfg.customEndpoint, apiFormat) || String(cfg.customEndpoint || '');
+      return {
+        provider: 'custom',
+        model: String(cfg.customModel || '').trim() || '自定义模型',
+        isLocal: isLocalEndpointUrl(ep)
+      };
+    }
+    if (provider === 'doubao') {
+      return {
+        provider: 'doubao',
+        model: String(cfg.doubaoModel || 'doubao-seed-2-0-pro-260215').trim() || 'doubao-seed-2-0-pro-260215',
+        isLocal: isLocalEndpointUrl(cfg.doubaoEndpoint || '')
+      };
+    }
+    if (provider === 'qwen') {
+      return {
+        provider: 'qwen',
+        model: String(cfg.qwenTextModel || 'qwen3.8-flash').trim() || 'qwen3.8-flash',
+        isLocal: false
+      };
+    }
+    return {
+      provider: 'deepseek',
+      model: String(cfg.llmModel || 'deepseek-flash').trim() || 'deepseek-flash',
+      isLocal: false
+    };
+  }
+
+  function updateLlmStatsEntry(dateKey, provider, model, isLocal, allowCreate, mutator) {
+    _llmStatsQueue = _llmStatsQueue.then(function () {
+      return new Promise(function (resolve) {
+        try {
+          chrome.storage.local.get([LLM_STATS_KEY], function (res) {
+            if (chrome.runtime && chrome.runtime.lastError) { resolve(); return; }
+            var nowDate = new Date();
+            var store = BSK.pruneLlmStatsStore(res && res[LLM_STATS_KEY], nowDate).store;
+            var dk = /^\d{4}-\d{2}-\d{2}$/.test(String(dateKey || '')) ? String(dateKey) : getLocalDateKey(nowDate);
+            var cutoffKey = getDateKeyDaysAgo(LLM_STATS_RETENTION_DAYS - 1, nowDate);
+            if (dk < cutoffKey) { resolve(); return; }
+
+            var mk = buildLlmModelKey(provider, model);
+            var dayBucket = store.days[dk];
+            var entry = dayBucket && dayBucket[mk];
+            if (!entry) {
+              if (!allowCreate) { resolve(); return; }
+              if (!dayBucket) { dayBucket = {}; store.days[dk] = dayBucket; }
+              entry = {
+                provider: String(provider || 'unknown'),
+                model: String(model || '未记录模型'),
+                isLocal: !!isLocal,
+                calls: 0,
+                skips: 0,
+                inputTokens: 0,
+                cachedTokens: 0,
+                outputTokens: 0,
+                estimatedCalls: 0
+              };
+              dayBucket[mk] = entry;
+            } else if (isLocal) {
+              entry.isLocal = true;
+            }
+
+            mutator(entry);
+
+            entry.calls = Math.max(0, parseInt(entry.calls, 10) || 0);
+            entry.skips = Math.max(0, parseInt(entry.skips, 10) || 0);
+            entry.inputTokens = Math.max(0, parseInt(entry.inputTokens, 10) || 0);
+            entry.cachedTokens = Math.min(entry.inputTokens, Math.max(0, parseInt(entry.cachedTokens, 10) || 0));
+            entry.outputTokens = Math.max(0, parseInt(entry.outputTokens, 10) || 0);
+            entry.estimatedCalls = Math.max(0, parseInt(entry.estimatedCalls, 10) || 0);
+
+            if (entry.calls === 0 && entry.skips === 0 && entry.inputTokens === 0 && entry.outputTokens === 0) {
+              delete dayBucket[mk];
+              if (!Object.keys(dayBucket).length) delete store.days[dk];
+            }
+
+            var obj = {};
+            obj[LLM_STATS_KEY] = store;
+            chrome.storage.local.set(obj, function () { resolve(); });
+          });
+        } catch (e) { resolve(); }
+      });
+    });
+    return _llmStatsQueue;
+  }
+
+  function recordAsrUsage(provider, model, isLocal, durationSec, isFreeQuota, bytes) {
+    var dur = Math.max(0, Math.round(Number(durationSec) || 0));
+    var bLen = Math.max(0, Math.round(Number(bytes) || 0));
+    var mName = String(model || '').trim() || '默认模型';
+    _asrStatsQueue = _asrStatsQueue.then(function () {
+      return new Promise(function (resolve) {
+        try {
+          chrome.storage.local.get([ASR_STATS_KEY], function (res) {
+            if (chrome.runtime && chrome.runtime.lastError) { resolve(); return; }
+            var nowDate = new Date();
+            var store = BSK.pruneAsrStatsStore(res && res[ASR_STATS_KEY], nowDate).store;
+            var dk = getLocalDateKey(nowDate);
+            var mk = BSK.buildModelKey(provider, mName, '默认模型');
+            if (!store.days[dk]) store.days[dk] = {};
+            var entry = store.days[dk][mk];
+            if (!entry) {
+              entry = {
+                provider: String(provider || 'unknown'),
+                model: mName,
+                isLocal: !!isLocal || provider === 'local',
+                calls: 0,
+                totalSec: 0,
+                freeSec: 0,
+                paidSec: 0,
+                bytes: 0
+              };
+              store.days[dk][mk] = entry;
+            } else if (isLocal || provider === 'local') {
+              entry.isLocal = true;
+            }
+            entry.calls += 1;
+            if (entry.isLocal || isFreeQuota) {
+              entry.freeSec += dur;
+            } else {
+              entry.paidSec += dur;
+            }
+            entry.totalSec = entry.freeSec + entry.paidSec;
+            entry.bytes += bLen;
+
+            var obj = {};
+            obj[ASR_STATS_KEY] = store;
+            chrome.storage.local.set(obj, function () { resolve(); });
+          });
+        } catch (e) { resolve(); }
+      });
+    });
+    return _asrStatsQueue;
+  }
+
+  async function loadBudgetContext() {
+    await _llmStatsQueue;
+    await _asrStatsQueue;
+    return new Promise(function (resolve) {
+      var nowDate = new Date();
+      var todayKey = getLocalDateKey(nowDate);
+      var emptyCtx = {
+        todayKey: todayKey,
+        llmStore: { version: 1, days: {} },
+        llmPricing: {},
+        asrStore: { version: 1, days: {} },
+        asrPricing: {},
+        todaySummary: { dateKey: todayKey, llmCost: 0, asrCost: 0, totalCost: 0, llmUnpriced: 0, asrUnpriced: 0 }
+      };
+      try {
+        chrome.storage.local.get([LLM_STATS_KEY, LLM_PRICING_KEY, ASR_STATS_KEY, ASR_PRICING_KEY], function (res) {
+          if (chrome.runtime && chrome.runtime.lastError) { resolve(emptyCtx); return; }
+          res = res || {};
+          var llmStore = BSK.pruneLlmStatsStore(res[LLM_STATS_KEY], nowDate).store;
+          var asrStore = BSK.pruneAsrStatsStore(res[ASR_STATS_KEY], nowDate).store;
+          var llmPricing = (res[LLM_PRICING_KEY] && typeof res[LLM_PRICING_KEY] === 'object') ? res[LLM_PRICING_KEY] : {};
+          var asrPricing = (res[ASR_PRICING_KEY] && typeof res[ASR_PRICING_KEY] === 'object') ? res[ASR_PRICING_KEY] : {};
+          var todaySummary = BSK.computeDayCostSummary(llmStore, llmPricing, asrStore, asrPricing, todayKey);
+          resolve({
+            todayKey: todayKey,
+            llmStore: llmStore,
+            llmPricing: llmPricing,
+            asrStore: asrStore,
+            asrPricing: asrPricing,
+            todaySummary: todaySummary
+          });
+        });
+      } catch (e) {
+        resolve(emptyCtx);
+      }
+    });
+  }
+
+  function makeBudgetBlockedError(reason, shortStatus) {
+    var err = new Error(reason || '已触发费用或免费额度限制');
+    err.budgetBlocked = true;
+    err.shortStatus = shortStatus || reason || '已触发额度限制';
+    return err;
+  }
+
+  async function checkLlmDailyBudget(cfg, provider, model, isLocal, estInputTokens) {
+    var limit = BSK.normalizeDailyCostLimit(cfg && cfg.dailyCostLimitRmb);
+    if (limit < 0) return { allowed: true };
+
+    var ctx = await loadBudgetContext();
+    var price = BSK.resolveLlmPrice(provider, model, isLocal, ctx.llmPricing);
+    // 免费本地或单价设为 0 的模型不受费用上限拦截
+    if (price.known && price.inputPerM === 0 && price.outputPerM === 0) {
+      return { allowed: true };
+    }
+
+    var todayCost = ctx.todaySummary.totalCost;
+    if (todayCost >= limit - 1e-9) {
+      return {
+        allowed: false,
+        reason: '今日 LLM+ASR 合计费用已达上限（¥' + todayCost.toFixed(4) + ' / ¥' + limit + '），已暂停付费 LLM 分析',
+        shortStatus: '今日费用已达上限（¥' + limit + '），已跳过'
+      };
+    }
+
+    if (price.known && estInputTokens > 0) {
+      var estCost = (estInputTokens * price.inputPerM + 60 * price.outputPerM) / 1000000;
+      if (estCost > 0 && todayCost + estCost > limit + 1e-9) {
+        return {
+          allowed: false,
+          reason: '本次 LLM 预估费用 ¥' + estCost.toFixed(4) + ' 将超出单日上限（今日已用 ¥' + todayCost.toFixed(4) + ' / 上限 ¥' + limit + '），已跳过',
+          shortStatus: '本次将超单日上限（¥' + limit + '），已跳过'
+        };
+      }
+    } else if (!price.known) {
+      dbg('预算', '模型 ' + provider + '/' + model + ' 未配置单价，无法预估本次费用，仅按已记录费用校验单日上限');
+    }
+
+    return { allowed: true };
+  }
+
+  async function checkAsrQuotasAndBudget(cfg, asr, durationSec) {
+    if (asr.isLocal) return { allowed: true, useFreeQuota: true };
+
+    var ctx = await loadBudgetContext();
+    var needSec = Math.max(0, Math.round(Number(durationSec) || 0));
+
+    // Gate A：云端 ASR 不额外扣费（开启后仅使用每日免费额度，超出即停止调用）
+    if (cfg && cfg.asrFreeOnly === true) {
+      var freeMin = Math.max(1, Math.min(1440, parseInt(cfg.asrDailyFreeMin, 10) || 120));
+      var freeLimitSec = freeMin * 60;
+      var usedSec = BSK.getDayCloudAsrUsedSec(ctx.asrStore, asr.provider, ctx.todayKey);
+      var exceeds = needSec > 0 ? (usedSec + needSec > freeLimitSec) : (usedSec >= freeLimitSec);
+      if (exceeds) {
+        return {
+          allowed: false,
+          isFreeQuotaBlock: true,
+          reason: asr.label + ' 今日已用 ' + (usedSec / 60).toFixed(1) + ' 分钟，本视频 ' + (needSec / 60).toFixed(1) + ' 分钟将超出每日免费额度 ' + freeMin + ' 分钟（已开启不额外扣费）',
+          shortStatus: '今日云端免费 ASR 额度不足，已跳过'
+        };
+      }
+      return { allowed: true, useFreeQuota: true };
+    }
+
+    // Gate B：统一单日总费用上限（仅限制会产生费用的云端 ASR）
+    var limit = BSK.normalizeDailyCostLimit(cfg && cfg.dailyCostLimitRmb);
+    if (limit < 0) return { allowed: true, useFreeQuota: false };
+
+    var price = BSK.resolveAsrPrice(asr.provider, asr.model || '默认模型', false, ctx.asrPricing);
+    if (price.known && price.pricePerHour === 0) {
+      return { allowed: true, useFreeQuota: false };
+    }
+
+    var todayCost = ctx.todaySummary.totalCost;
+    if (todayCost >= limit - 1e-9) {
+      return {
+        allowed: false,
+        reason: '今日 LLM+ASR 合计费用已达上限（¥' + todayCost.toFixed(4) + ' / ¥' + limit + '），已暂停付费云端 ASR',
+        shortStatus: '今日费用已达上限（¥' + limit + '），已跳过 ASR'
+      };
+    }
+
+    if (price.known && needSec > 0) {
+      var estCost = (needSec / 3600) * price.pricePerHour;
+      if (estCost > 0 && todayCost + estCost > limit + 1e-9) {
+        return {
+          allowed: false,
+          reason: '本次 ' + asr.label + ' 预估费用 ¥' + estCost.toFixed(4) + ' 将超出单日上限（今日已用 ¥' + todayCost.toFixed(4) + ' / 上限 ¥' + limit + '），已跳过',
+          shortStatus: '本次 ASR 将超单日上限（¥' + limit + '）'
+        };
+      }
+    } else if (!price.known) {
+      dbg('预算', 'ASR 模型 ' + asr.provider + '/' + (asr.model || '默认模型') + ' 未配置单价，无法预估本次费用');
+    }
+
+    return { allowed: true, useFreeQuota: false };
+  }
+
+  function estimateTokensFromText(text) {
+    var s = String(text || '');
+    if (!s) return 0;
+    var cjkMatches = s.match(/[\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]/g);
+    var cjk = cjkMatches ? cjkMatches.length : 0;
+    var other = Math.max(0, s.length - cjk);
+    return Math.max(1, Math.ceil(cjk * 0.75 + other * 0.35));
+  }
+
+  function extractLLMUsage(rawUsage, apiFormat, estInputText, estOutputText) {
+    var inputTokens = 0;
+    var cachedTokens = 0;
+    var outputTokens = 0;
+    var estimated = false;
+
+    if (rawUsage && typeof rawUsage === 'object') {
+      if (apiFormat === 'anthropic') {
+        var baseIn = Math.max(0, Number(rawUsage.input_tokens) || 0);
+        var cacheRead = Math.max(0, Number(rawUsage.cache_read_input_tokens) || 0);
+        var cacheCreate = Math.max(0, Number(rawUsage.cache_creation_input_tokens) || 0);
+        inputTokens = Math.round(baseIn + cacheRead + cacheCreate);
+        cachedTokens = Math.min(inputTokens, Math.round(cacheRead));
+        outputTokens = Math.max(0, Math.round(Number(rawUsage.output_tokens) || 0));
+      } else {
+        var hit = Math.max(0, Number(rawUsage.prompt_cache_hit_tokens)
+          || Number(rawUsage.prompt_tokens_details && rawUsage.prompt_tokens_details.cached_tokens)
+          || Number(rawUsage.input_tokens_details && rawUsage.input_tokens_details.cached_tokens)
+          || 0);
+        var miss = Math.max(0, Number(rawUsage.prompt_cache_miss_tokens) || 0);
+        var pTok = Math.max(0, Number(rawUsage.prompt_tokens) || Number(rawUsage.input_tokens) || (hit + miss) || 0);
+        var cTok = Math.max(0, Number(rawUsage.completion_tokens) || Number(rawUsage.output_tokens) || 0);
+        inputTokens = Math.round(pTok);
+        cachedTokens = Math.min(inputTokens, Math.round(hit));
+        outputTokens = Math.round(cTok);
+      }
+    }
+
+    if (inputTokens === 0 && outputTokens === 0) {
+      inputTokens = estimateTokensFromText(estInputText);
+      outputTokens = estimateTokensFromText(estOutputText);
+      cachedTokens = 0;
+      estimated = true;
+    }
+
+    return {
+      inputTokens: inputTokens,
+      cachedTokens: cachedTokens,
+      outputTokens: outputTokens,
+      estimated: estimated
+    };
+  }
+
+  function recordLlmCallUsage(provider, model, isLocal, usage) {
+    if (!usage) return Promise.resolve();
+    return updateLlmStatsEntry(getLocalDateKey(), provider, model, isLocal, true, function (entry) {
+      entry.calls += 1;
+      entry.inputTokens += Math.max(0, parseInt(usage.inputTokens, 10) || 0);
+      entry.cachedTokens += Math.max(0, parseInt(usage.cachedTokens, 10) || 0);
+      entry.outputTokens += Math.max(0, parseInt(usage.outputTokens, 10) || 0);
+      if (usage.estimated) entry.estimatedCalls += 1;
+    });
+  }
+
+  function recordLlmSkipDelta(provider, model, dateKey, delta, isLocal) {
+    var d = parseInt(delta, 10) || 0;
+    if (!d) return Promise.resolve();
+    return updateLlmStatsEntry(dateKey || getLocalDateKey(), provider, model, isLocal, d > 0, function (entry) {
+      entry.skips = Math.max(0, entry.skips + d);
+    });
+  }
+
   function getOrCreateSponsorUserId() {
     return new Promise(function (resolve) {
       var makeId = function () {
@@ -410,6 +785,11 @@
       duration: Number(meta.duration) || 0,
       sbServer: meta.sbServer || '',
       sbCounted: !!meta.sbCounted,
+      llmProvider: meta.llmProvider || '',
+      llmModel: meta.llmModel || '',
+      llmIsLocal: !!meta.llmIsLocal,
+      llmCounted: !!meta.llmCounted,
+      llmSkipDate: meta.llmSkipDate || '',
       submitted: !!meta.submitted,
       submitting: false
     };
@@ -486,6 +866,11 @@
       localMon.sbCounted = true;
       adjustSponsorSkipCount(1);
       updateCacheFlags(localMon.cacheKey, { sbCounted: true });
+    } else if (localMon.source === 'llm' && !localMon.llmCounted) {
+      localMon.llmCounted = true;
+      localMon.llmSkipDate = getLocalDateKey();
+      recordLlmSkipDelta(localMon.llmProvider, localMon.llmModel, localMon.llmSkipDate, 1, localMon.llmIsLocal);
+      updateCacheFlags(localMon.cacheKey, { llmCounted: true, llmSkipDate: localMon.llmSkipDate });
     }
     showCard({
       title: localMon.source === 'sponsorblock' ? '⚡ SponsorBlock 已自动跳过' : '⏭ 已自动跳过广告',
@@ -498,6 +883,12 @@
           localMon.sbCounted = false;
           adjustSponsorSkipCount(-1);
           updateCacheFlags(localMon.cacheKey, { sbCounted: false });
+        } else if (localMon.source === 'llm' && localMon.llmCounted) {
+          localMon.llmCounted = false;
+          var undoDate = localMon.llmSkipDate || getLocalDateKey();
+          localMon.llmSkipDate = '';
+          recordLlmSkipDelta(localMon.llmProvider, localMon.llmModel, undoDate, -1, localMon.llmIsLocal);
+          updateCacheFlags(localMon.cacheKey, { llmCounted: false, llmSkipDate: '' });
         }
       }},
       btnGhost: { text: '知道了', cb: function () {} },
@@ -529,6 +920,11 @@
           localMon.sbCounted = true;
           adjustSponsorSkipCount(1);
           updateCacheFlags(localMon.cacheKey, { sbCounted: true });
+        } else if (localMon.source === 'llm' && !localMon.llmCounted) {
+          localMon.llmCounted = true;
+          localMon.llmSkipDate = getLocalDateKey();
+          recordLlmSkipDelta(localMon.llmProvider, localMon.llmModel, localMon.llmSkipDate, 1, localMon.llmIsLocal);
+          updateCacheFlags(localMon.cacheKey, { llmCounted: true, llmSkipDate: localMon.llmSkipDate });
         }
         // 开启了 SponsorBlock 且为 AI 识别结果时，跳完再给一次确认提交与撤回窗口
         var postSubmitOpt = makeSubmitBtnOpt(localMon);
@@ -540,6 +936,13 @@
               var v2 = document.querySelector('video');
               if (v2) { v2.currentTime = s; log('监控', '已撤回手动跳过，回到 ' + fmtT(s)); }
               localMon.undone = true;
+              if (localMon.source === 'llm' && localMon.llmCounted) {
+                localMon.llmCounted = false;
+                var undoDate = localMon.llmSkipDate || getLocalDateKey();
+                localMon.llmSkipDate = '';
+                recordLlmSkipDelta(localMon.llmProvider, localMon.llmModel, undoDate, -1, localMon.llmIsLocal);
+                updateCacheFlags(localMon.cacheKey, { llmCounted: false, llmSkipDate: '' });
+              }
             }},
             btnGhost: { text: '知道了', cb: function () {} },
             btnExtra: postSubmitOpt,
@@ -1052,6 +1455,11 @@
       cid: meta.cid || '',
       duration: Number(meta.duration) || 0,
       sbCounted: !!meta.sbCounted,
+      llmProvider: meta.llmProvider || '',
+      llmModel: meta.llmModel || '',
+      llmIsLocal: !!meta.llmIsLocal,
+      llmCounted: !!meta.llmCounted,
+      llmSkipDate: meta.llmSkipDate || '',
       submitted: !!meta.submitted
     });
   }
@@ -1418,7 +1826,7 @@
       var payload = {
         videoID: bvid,
         userID: userId,
-        userAgent: 'bilibili_ad_skip/1.6.0',
+        userAgent: 'bilibili_ad_skip/1.7.0',
         videoDuration: liveDuration,
         segments: [{
           segment: [localMon.start, localMon.end],
@@ -1612,18 +2020,21 @@
         apiKey: String(cfg.asrGroqApiKey || '').trim(),
         model: String(cfg.asrGroqModel || 'whisper-large-v3-turbo').trim() || 'whisper-large-v3-turbo',
         maxBytes: 25 * 1024 * 1024,
-        requireKey: true
+        requireKey: true,
+        isLocal: false
       };
     }
     if (provider === 'custom') {
+      var customEp = normalizeAsrEndpoint(cfg.asrCustomEndpoint);
       return {
         provider: 'custom',
         label: '自定义云端 ASR',
-        endpoint: normalizeAsrEndpoint(cfg.asrCustomEndpoint),
+        endpoint: customEp,
         apiKey: String(cfg.asrCustomApiKey || '').trim(),
         model: String(cfg.asrCustomModel || 'whisper-1').trim(),
         maxBytes: 50 * 1024 * 1024,
-        requireKey: false
+        requireKey: false,
+        isLocal: isLocalEndpointUrl(customEp)
       };
     }
     return {
@@ -1633,7 +2044,8 @@
       apiKey: String(cfg.asrLocalApiKey || '').trim(),
       model: String(cfg.asrLocalModel || '').trim(),
       maxBytes: 120 * 1024 * 1024,
-      requireKey: false
+      requireKey: false,
+      isLocal: true
     };
   }
 
@@ -1849,6 +2261,13 @@
       throw new Error('视频时长 ' + fmtT(duration) + ' 超过 ASR 上限（' + maxMin + ' 分钟），已跳过');
     }
 
+    // 校验云端免费额度与单日总费用上限（在下载音频前拦截，零浪费）
+    var asrGate = await checkAsrQuotasAndBudget(cfg, asr, duration);
+    if (runCtx && runCtx.isStale()) throw makeCancelledError();
+    if (!asrGate.allowed) {
+      throw makeBudgetBlockedError(asrGate.reason, asrGate.shortStatus);
+    }
+
     showStatus('🎵 获取纯音频流...');
     var streamInfo = await getAudioStreamInfo(bvid, aid, cid, runCtx);
     if (runCtx && runCtx.isStale()) throw makeCancelledError();
@@ -1892,6 +2311,18 @@
     var body = parseAsrResponseToBody(res.text, duration);
     var timed = buildTimedText(body);
     if (!timed) throw new Error(asr.label + ' 转写结果为空');
+
+    var reportedDur = 0;
+    try {
+      var parsedJson = JSON.parse(String(res.text || ''));
+      if (parsedJson && typeof parsedJson.duration === 'number' && isFinite(parsedJson.duration) && parsedJson.duration > 0) {
+        reportedDur = Math.round(parsedJson.duration);
+      }
+    } catch (e) {}
+    var lastSegEnd = body.length ? Math.ceil(Number(body[body.length - 1].to || body[body.length - 1].from) || 0) : 0;
+    var actualSec = reportedDur || Math.round(Number(duration) || 0) || lastSegEnd;
+    recordAsrUsage(asr.provider, asr.model || '默认模型', asr.isLocal, actualSec, asrGate.useFreeQuota, audioBytes.byteLength);
+    dbg('统计', '记录 ASR 用量 ' + asr.provider + '/' + (asr.model || '默认模型') + ' dur=' + actualSec + 's ' + (asr.isLocal ? '[本地免费]' : (asrGate.useFreeQuota ? '[免费额度]' : '[计费]')));
     dbg('ASR', asr.label + ' 转写完成: ' + body.length + ' 段，' + timed.length + ' 字');
     return { source: asr.label, count: body.length, timed: timed };
   }
@@ -2025,7 +2456,7 @@
         .map(function (b) { return b.text || ''; })
         .join('');
       var reason = d.stop_reason === 'max_tokens' ? 'length' : d.stop_reason;
-      return { content: String(aOut).trim(), finishReason: reason };
+      return { content: String(aOut).trim(), finishReason: reason, rawUsage: d.usage || null };
     }
 
     var choice = d.choices && d.choices[0];
@@ -2036,7 +2467,7 @@
     if (choice && choice.message && Array.isArray(choice.message.reasoning_content)) {
       out = out || choice.message.reasoning_content.join('');
     }
-    return { content: String(out).trim(), finishReason: choice && choice.finish_reason };
+    return { content: String(out).trim(), finishReason: choice && choice.finish_reason, rawUsage: d.usage || null };
   }
 
   async function requestLLMResult(cfg, content, title, vidKey, mode, statusSuffix, runCtx, extraHint) {
@@ -2070,6 +2501,7 @@
       name = 'DeepSeek';
     }
     if (!endpoint) throw new Error('API Endpoint 格式无效，请以 http:// 或 https:// 开头');
+    var isLocalLlm = isLocalEndpointUrl(endpoint);
     var isDanmaku = mode.indexOf('弹幕') >= 0;
     var timeoutMs = isDanmaku ? 120000 : 90000;
     var maxAttempts = 3;
@@ -2110,8 +2542,14 @@
     dbg('LLM', '思考模式: ' + (thinking ? '开启' : '关闭'));
 
     var lastErr = null;
+    var estInputTokens = estimateTokensFromText(systemPrompt + '\n' + userMsg);
     for (var attempt = 1; attempt <= maxAttempts; attempt++) {
       if (runCtx && runCtx.isStale()) throw makeCancelledError();
+      var llmGate = await checkLlmDailyBudget(cfg, provider, model, isLocalLlm, estInputTokens);
+      if (runCtx && runCtx.isStale()) throw makeCancelledError();
+      if (!llmGate.allowed) {
+        throw makeBudgetBlockedError(llmGate.reason, llmGate.shortStatus);
+      }
       if (attempt > 1) {
         if (!runCtx || !runCtx.isStale()) {
           showStatus('🤖 ' + name + ' 重试中' + suffix + ' (' + attempt + '/' + maxAttempts + ')...');
@@ -2121,6 +2559,9 @@
       }
       try {
         var resp = await fetchLLMOnce(endpoint, apiKey, body, timeoutMs, apiFormat, runCtx && runCtx.signal, isCustom);
+        var usage = extractLLMUsage(resp.rawUsage, apiFormat, systemPrompt + '\n' + userMsg, resp.content);
+        recordLlmCallUsage(provider, model, isLocalLlm, usage);
+        dbg('统计', '记录 LLM 用量 ' + provider + '/' + model + ' in=' + usage.inputTokens + (usage.cachedTokens ? '(缓存' + usage.cachedTokens + ')' : '') + ' out=' + usage.outputTokens + (usage.estimated ? ' [估算]' : ''));
         if (runCtx && runCtx.isStale()) throw makeCancelledError();
         if (resp.content) {
           var parsed = parseLLMOutput(resp.content);
@@ -2143,7 +2584,7 @@
           warn('LLM', lastErr.message + (attempt < maxAttempts ? '，准备重试' : ''));
         }
       } catch (e) {
-        if (e && e.cancelled) throw e;
+        if (e && (e.cancelled || e.budgetBlocked)) throw e;
         lastErr = e;
         warn('LLM', '请求失败: ' + e.message + (attempt < maxAttempts ? '，准备重试' : ''));
         // 个别模型不支持思考开关参数，去掉再试，避免连续 400
@@ -2183,6 +2624,10 @@
       } catch (e) {
         if (e && e.cancelled) return;
         lastErr = e;
+        if (e && e.budgetBlocked) {
+          log('预算', '分段 ' + (i + 1) + '/' + chunks.length + ' 触发费用上限，停止后续分段: ' + e.message);
+          break;
+        }
         warn('LLM', '分段 ' + (i + 1) + '/' + chunks.length + ' 分析失败: ' + e.message);
       }
     }
@@ -2238,7 +2683,18 @@
     var sampleSize = Math.max(3, Math.min(15, parseInt(cfg.danmakuSampleSize, 10) || 3));
     var sbServer = (cfg.sponsorBlockEnabled === true) ? normalizeSponsorBlockServer(cfg.sponsorBlockServer) : '';
 
-    var llmMeta = { source: 'llm', cacheKey: cacheKey, bvid: bvid, cid: cid, duration: duration, sbServer: sbServer };
+    var llmInfo = resolveLlmMeta(cfg);
+    var llmMeta = {
+      source: 'llm',
+      cacheKey: cacheKey,
+      bvid: bvid,
+      cid: cid,
+      duration: duration,
+      sbServer: sbServer,
+      llmProvider: llmInfo.provider,
+      llmModel: llmInfo.model,
+      llmIsLocal: llmInfo.isLocal
+    };
 
     // Step 0: SponsorBlock 兼容服务端（默认关闭，用户配置自定义/社区节点后生效，0元且不限有无字幕）
     if (sbServer && bvid) {
@@ -2263,6 +2719,16 @@
     }
 
     if (!hasValidLLMConfig(cfg)) { hideStatus(); return; }
+
+    // 统一单日费用前置守卫：若今日已达上限且当前 LLM 为付费模型，直接跳过字幕/ASR/LLM（SponsorBlock 仍正常工作）
+    var preBudget = await checkLlmDailyBudget(cfg, llmInfo.provider, llmInfo.model, llmInfo.isLocal, 0);
+    if (runCtx && runCtx.isStale()) return;
+    if (!preBudget.allowed) {
+      log('预算', preBudget.reason);
+      showStatus('💰 ' + preBudget.shortStatus);
+      setTimeout(function () { if (!runCtx || !runCtx.isStale()) hideStatus(); }, 4000);
+      return;
+    }
 
     var asrEnabled = llmEnabled && cfg.asrEnabled === true;
     var needPinnedForLLM = cfg.pinnedCommentEnabled !== false;
@@ -2308,11 +2774,20 @@
           return;
         } catch (e) {
           if ((e && e.cancelled) || (runCtx && runCtx.isStale())) throw e;
-          warn('ASR', '音频转写失败: ' + e.message);
-          if (!cfg.danmakuFallback) {
-            showStatus('⚠️ ASR 失败: ' + String(e.message || e).slice(0, 40));
-            setTimeout(function () { if (!runCtx || !runCtx.isStale()) hideStatus(); }, 4500);
-            return;
+          if (e && e.budgetBlocked) {
+            log('预算', e.message);
+            if (!cfg.danmakuFallback) {
+              showStatus('💰 ' + (e.shortStatus || e.message));
+              setTimeout(function () { if (!runCtx || !runCtx.isStale()) hideStatus(); }, 4000);
+              return;
+            }
+          } else {
+            warn('ASR', '音频转写失败: ' + e.message);
+            if (!cfg.danmakuFallback) {
+              showStatus('⚠️ ASR 失败: ' + String(e.message || e).slice(0, 40));
+              setTimeout(function () { if (!runCtx || !runCtx.isStale()) hideStatus(); }, 4500);
+              return;
+            }
           }
         }
       } else if (!cfg.danmakuFallback) {
@@ -2341,9 +2816,10 @@
 
   var ALL_SYNC_KEYS = [
     'workflowEnabled', 'autoSkip', 'llmEnabled', 'danmakuFallback', 'thinkingEnabled', 'logLevel',
-    'playIntentDelaySec', 'skipShortVideo', 'shortVideoMaxSec',
+    'playIntentDelaySec', 'skipShortVideo', 'shortVideoMaxSec', 'dailyCostLimitRmb',
     'sponsorBlockEnabled', 'sponsorBlockServer', 'pinnedCommentEnabled',
     'asrEnabled', 'asrProvider', 'asrPrecheckEnabled', 'asrMaxDurationMin', 'asrLanguage',
+    'asrFreeOnly', 'asrDailyFreeMin',
     'asrLocalEndpoint', 'asrLocalApiKey', 'asrLocalModel',
     'asrGroqApiKey', 'asrGroqModel',
     'asrCustomEndpoint', 'asrCustomApiKey', 'asrCustomModel',
@@ -2404,6 +2880,9 @@
           dbg('缓存', cacheKey + ' 3天内已分析，沿用本地缓存（' + ageMin + ' 分钟前）');
         }
         var cachedSbServer = (cfg.sponsorBlockEnabled === true) ? normalizeSponsorBlockServer(cfg.sponsorBlockServer) : '';
+        var fallbackLlmInfo = (!cache.llmModel && (cache.source || 'llm') === 'llm')
+          ? resolveLlmMeta(cfg)
+          : { provider: cache.llmProvider || '', model: cache.llmModel || '', isLocal: !!cache.llmIsLocal };
         var cachedMeta = {
           source: cache.source || 'llm',
           cacheKey: cacheKey,
@@ -2412,6 +2891,11 @@
           duration: Number(cache.duration) || 0,
           sbServer: cachedSbServer,
           sbCounted: !!cache.sbCounted,
+          llmProvider: cache.llmProvider || fallbackLlmInfo.provider,
+          llmModel: cache.llmModel || fallbackLlmInfo.model,
+          llmIsLocal: cache.llmModel ? !!cache.llmIsLocal : !!fallbackLlmInfo.isLocal,
+          llmCounted: !!cache.llmCounted,
+          llmSkipDate: cache.llmSkipDate || '',
           submitted: !!cache.submitted
         };
         stopMonitor();
@@ -2446,6 +2930,12 @@
     } catch (e) {
       if ((e && e.cancelled) || runCtx.isStale()) {
         dbg('流程', '已中止过期分析: ' + cacheKey);
+        return;
+      }
+      if (e && e.budgetBlocked) {
+        log('预算', e.message);
+        showStatus('💰 ' + (e.shortStatus || e.message));
+        setTimeout(function () { if (!runCtx.isStale()) hideStatus(); }, 4000);
         return;
       }
       error('流程', '视频处理失败: ' + e.message);

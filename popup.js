@@ -72,7 +72,7 @@ async function extract(lan) {
     // content script 尚未注入（刚安装/刚更新扩展）：补注入后重试一次
     if (!resp.ok && resp.error === 'norecv') {
       try {
-        await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['content.js'] });
+        await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['stats_shared.js', 'content.js'] });
       } catch (e) { /* 忽略，下面统一提示 */ }
       resp = await sendToTab(tab.id, { type: 'BSK_GET_SUBS', lan: lan || '' });
       if (!resp.ok && resp.error === 'norecv') {
